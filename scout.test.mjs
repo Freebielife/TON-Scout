@@ -1,0 +1,10 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {raw,units,resolve,nftPositions,defiPositions,lpPositions,scan} from './scout.mjs';
+const a='0:'+'a'.repeat(64),b='0:'+'b'.repeat(64);
+test('exact units',()=>{assert.equal(units('10000000000',9),'10');assert.equal(units('0',9),'0');assert.equal(units('123456789012345678901',6),'123456789012345.678901');assert.equal(units('1',9),'0.000000001');});
+test('addresses and DNS',async()=>{assert.equal(raw(a),a);assert.equal(await resolve('foo.ton',async()=>({wallet:{address:a}})),a);await assert.rejects(resolve('bad address'));});
+test('direct NFT excluded',()=>{assert.equal(nftPositions([{address:b,owner:{address:a}},{address:a,owner:{address:b}}],a).length,1);});
+test('debt separate and zero omitted',()=>{const x=defiPositions({assets:[{type:'lending_borrow',amount:'12',locked_asset:{type:'native'}},{type:'lending_supply',amount:'0'}]});assert.equal(x.length,1);assert.equal(x[0].status,'debt');});
+test('LP must match real pool',()=>{assert.equal(lpPositions([{address:b}],[{balance:'1',jetton:{address:a,decimals:9}}],'DEX').length,0);assert.equal(lpPositions([{address:a}],[{balance:'1',jetton:{address:a,decimals:9}}],'DEX').length,1);});
+test('network failure stays explicit',async()=>{const r=await scan(a,{get:async()=>{throw Error('offline');},includeJvault:false});assert.equal(r.positions.length,0);assert.equal(r.coverage.find(x=>x.name==='NFT').status,'error');});
