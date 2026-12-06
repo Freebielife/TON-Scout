@@ -2,3 +2,6 @@ node_modules/
 .env
 wallets.json*
 *.log
+wrangler.json
+.wrangler/
+.dev.vars*
