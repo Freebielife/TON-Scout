@@ -1,5 +1,7 @@
 # TON Scout v0.1 — технический прототип
 
+Облачная beta: [настройка Cloudflare Workers](CLOUDFLARE.md). Отдельный режим с webhook, D1 и очередью; покрытие пока ограничено NFT и DeFi.
+
 Telegram: https://t.me/TonScoutBot
 
 ## Запуск
