@@ -30,8 +30,10 @@ jobs:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           WEBHOOK_SECRET: ${{ secrets.WEBHOOK_SECRET }}
           TONAPI_KEY: ${{ secrets.TONAPI_KEY }}
+          TONCENTER_API_KEY: ${{ secrets.TONCENTER_API_KEY }}
         run: |
           test -n "$BOT_TOKEN" && test -n "$WEBHOOK_SECRET"
           printf '%s' "$BOT_TOKEN" | npx wrangler secret put BOT_TOKEN
           printf '%s' "$WEBHOOK_SECRET" | npx wrangler secret put WEBHOOK_SECRET
           if [ -n "$TONAPI_KEY" ]; then printf '%s' "$TONAPI_KEY" | npx wrangler secret put TONAPI_KEY; fi
+          if [ -n "$TONCENTER_API_KEY" ]; then printf '%s' "$TONCENTER_API_KEY" | npx wrangler secret put TONCENTER_API_KEY; fi
