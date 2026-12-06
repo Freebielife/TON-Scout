@@ -1,0 +1,6 @@
+import {test} from 'node:test';import assert from 'node:assert/strict';import worker,{freeScan} from './worker.mjs';
+const a='0:'+'a'.repeat(64),b='0:'+'b'.repeat(64);
+test('unauthenticated webhook does not queue',async()=>{const r=await worker.fetch(new Request('https://x/telegram',{method:'POST',body:'{}'}),{WEBHOOK_SECRET:'test'});assert.equal(r.status,401);});
+test('authenticated webhook queues update',async()=>{let received;const r=await worker.fetch(new Request('https://x/telegram',{method:'POST',headers:{'X-Telegram-Bot-Api-Secret-Token':'test'},body:JSON.stringify({update_id:123})}),{WEBHOOK_SECRET:'test',UPDATES:{send:async u=>{received=u;}}});assert.equal(r.status,200);assert.equal(received.update_id,123);});
+test('free mode reports coverage honestly',async()=>{const r=await freeScan(a,async url=>url.includes('/nfts?')?{nft_items:[{address:b,owner:{address:b},sale:{market:{name:'Getgems'}}}]}:{assets:[]});assert.equal(r.positions.length,1);assert.equal(r.coverage.find(c=>c.name==='JVault v2/legacy').status,'pending');});
+test('provider errors are not empty balances',async()=>{const r=await freeScan(a,async()=>{throw Error('offline');});assert.equal(r.coverage[0].status,'error');});
