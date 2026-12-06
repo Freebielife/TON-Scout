@@ -1,0 +1,25 @@
+# TON Scout — Cloudflare Free (beta)
+
+На GitHub находится код. В Cloudflare Worker принимает HTTPS webhook, очередь обрабатывает обновления, D1 сохраняет отчёты и кошельки. GitHub Actions выполняет тесты и ручное развёртывание. Не запускайте одновременно Node long polling и webhook.
+
+## Первоначальная настройка (однократно)
+
+С компьютера: Node.js 24+, клонировать репозиторий, `npm ci`, `npx wrangler login`.
+
+1. `npx wrangler d1 create ton-scout` — скопировать ID базы.
+2. `npx wrangler queues create ton-scout-updates` — создать очередь.
+3. В GitHub Settings → Environments создать `production`. Добавить variable `CF_D1_DATABASE_ID`, secrets `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `BOT_TOKEN`, `WEBHOOK_SECRET` и опционально `TONAPI_KEY`. Токен Cloudflare должен иметь права на Workers, D1, Queues и доступ к нужному аккаунту. Не помещать секреты в исходники.
+4. `WEBHOOK_SECRET` — отдельная случайная строка из допустимых Telegram символов (например, `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`).
+5. Запустить вручную Actions → Deploy TON Scout to Cloudflare. Проверить результат и адрес Worker; `/health` должен ответить JSON. Webhook пока не установлен.
+6. Локально заполнить `.env` (не коммитить) ключами BOT_TOKEN, WEBHOOK_SECRET и WORKER_URL — HTTPS адрес развёрнутого Worker. Запустить `node --env-file=.env webhook.mjs`. Это переключит способ получения обновлений на webhook. Проверить `/start` в @TonScoutBot.
+
+## Ограничения beta
+
+Workers Free имеет ограничение CPU и внешних запросов. Поэтому включены только NFT (до 100 элементов, включая распознанные Getgems/WebDOM) и DeFi assets (включая EVAA). Большие каталоги, JVault и DEX пока остаются в исходном Node-движке; будут перенесены поэтапно. Покрытие остальных площадок явно обозначено. Тесты не доказывают производительность на реальном бесплатном тарифе: необходим smoke test после развёртывания. При ошибках API результат не трактуется как отсутствие активов. Сохранённые адреса и последний отчёт хранятся по chat_id, только личный чат. На первом этапе один поиск в минуту на чат, очередь обрабатывается последовательно. Не обещаем безлимитное обслуживание.
+
+## Документация
+
+- https://developers.cloudflare.com/workers/platform/limits/
+- https://developers.cloudflare.com/queues/platform/pricing/
+- https://developers.cloudflare.com/d1/get-started/
+- https://core.telegram.org/bots/api#setwebhook
