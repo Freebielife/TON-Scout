@@ -3,6 +3,7 @@
   "main": "worker.mjs",
   "compatibility_date": "2026-12-01",
   "compatibility_flags": ["nodejs_compat"],
+  "triggers": {"crons":["* * * * *"]},
   "d1_databases": [{"binding":"DB","database_name":"ton-scout","database_id":"REPLACE_DATABASE_ID"}],
   "queues": {"producers":[{"binding":"UPDATES","queue":"ton-scout-updates"}],"consumers":[{"queue":"ton-scout-updates","max_batch_size":1,"max_batch_timeout":1,"max_retries":2,"max_concurrency":1}]}
 }
