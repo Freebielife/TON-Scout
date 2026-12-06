@@ -1,9 +1,11 @@
 import { raw, resolve, nftPositions, defiPositions, units } from './scout.mjs';
 import { JVault, ToncenterProvider } from '@jvault/sdk';
 import {farmPositions} from './dex-extra.mjs';
+import {legacyHashes,selectLocks} from './vesting-extra.mjs';
+import {Address} from '@ton/core';
 const TON='https://tonapi.io/v2';
 const pos=v=>BigInt(v??0)>0n;
-const pending=['JVault legacy','Ton Raffles','MarketApp rent','WebDOM direct'];
+const pending=['MarketApp rent','WebDOM direct'];
 export const MAX_SCAN_MS=300000;
 export const CACHE_TTL_MS=3600000;
 export function newJob(input){return {input,wallet:null,phase:'resolve',offset:0,positions:[],coverage:[],held:[],pools:[],directory:[],poolIndex:0,failures:0,seq:0};}
@@ -18,16 +20,16 @@ export async function readJVault(pool,wallet,env){
   return (await client.getPositions(pool.address,wallet,{signal})).filter(p=>pos(p.total)||p.pendingRewards.some(r=>pos(r.amount))).map(p=>({id:p.stakeWalletAddress,platform:'JVault',kind:'staking',label:jetton.symbol||pool.name,amount:units(p.total,jetton.decimals),status:pos(p.matured)?'matured':'position',contract:p.stakeWalletAddress,source:'JVault staking-v2 SDK',note:`Созрело: ${units(p.matured,jetton.decimals)}; награды: ${p.pendingRewards.filter(r=>pos(r.amount)).map(r=>`${units(r.amount,r.jetton?.decimals)} ${r.jetton?.symbol||'?'}`).join(', ')||'—'}`}));
 }
 export function matchPools(directory,held){const addresses=new Set(held);return directory.filter(p=>p.receipts.some(a=>addresses.has(a))).map(({address,name})=>({address,name}));}
-export function finishEarly(s,why){for(const name of ['NFT','DeFi','JVault v2','STON.fi LP','DeDust LP','STON.fi farms','DeDust deposits'])if(!s.coverage.some(c=>c.name===name))cover(s,name,'partial',`Не завершено: ${why}.`);for(const name of pending)if(!s.coverage.some(c=>c.name===name))cover(s,name,'pending','Будет подключено отдельным адаптером.');s.phase='done';s.stopReason=why;s.checkedAt=new Date().toISOString();s.seq++;return s;}
-export function progressText(s,now=Date.now()){const labels={resolve:'Определение адреса',nft:`NFT — просмотрено ${s.offset}`,defi:'EVAA / DeFi',jettons:'Токены кошелька',dex:`STON.fi / DeDust — ${s.dexOffset||0}/${s.balances?.length||0}`,farm:'STON.fi — фарминг',deposits:`DeDust — депозиты ${s.depositIndex||0}/${Math.min(s.depositPools?.length||0,8)}`, 'jvault-directory':`Каталог JVault — ${s.offset}`, 'jvault-pool':`JVault — ${s.poolIndex}/${Math.min(s.pools.length,24)} пулов`,done:'Завершено'};return `🔎 TON Scout\n${labels[s.phase]||'Подготовка отчёта'}\nНайдено позиций: ${s.positions.filter(p=>p.status!=='debt').length}\nПрошло: ${Math.max(0,Math.floor((now-s.startedAt)/1000))} сек.`;}
+export function finishEarly(s,why){for(const name of ['NFT','DeFi','JVault v2','STON.fi LP','DeDust LP','STON.fi farms','DeDust deposits','JVault legacy','Ton Raffles'])if(!s.coverage.some(c=>c.name===name))cover(s,name,'partial',`Не завершено: ${why}.`);for(const name of pending)if(!s.coverage.some(c=>c.name===name))cover(s,name,'pending','Будет подключено отдельным адаптером.');s.phase='done';s.stopReason=why;s.checkedAt=new Date().toISOString();s.seq++;return s;}
+export function progressText(s,now=Date.now()){const labels={resolve:'Определение адреса',nft:`NFT — просмотрено ${s.offset}`,defi:'EVAA / DeFi',jettons:'Токены кошелька',dex:`STON.fi / DeDust — ${s.dexOffset||0}/${s.balances?.length||0}`,farm:'STON.fi — фарминг',deposits:`DeDust — депозиты ${s.depositIndex||0}/${Math.min(s.depositPools?.length||0,8)}`,legacy:'JVault — старые NFT', 'raffles-index':'Ton Raffles — индекс владельцев','raffles-token':`Ton Raffles — токены ${s.rafflesOffset||0}/${s.rafflesTokens?.length||0}`,'raffles-lock':`Ton Raffles — контракты ${s.rafflesLockIndex||0}/${s.rafflesCandidates?.length||0}`, 'jvault-directory':`Каталог JVault — ${s.offset}`, 'jvault-pool':`JVault — ${s.poolIndex}/${Math.min(s.pools.length,24)} пулов`,done:'Завершено'};return `🔎 TON Scout\n${labels[s.phase]||'Подготовка отчёта'}\nНайдено позиций: ${s.positions.filter(p=>p.status!=='debt').length}\nПрошло: ${Math.max(0,Math.floor((now-s.startedAt)/1000))} сек.`;}
 // Token names are never proof of a DEX LP. Match a recognized contract interface
 // returned by TonAPI to the actual nonzero jetton master balance.
 export function dexPositions(balances,accounts){const byAddress=new Map(accounts.map(a=>[raw(a.address),a]));return balances.flatMap(b=>{if(!pos(b.balance))return [];const a=byAddress.get(raw(b.address));if(!a||a.status!=='active'||!a.interfaces?.includes('jetton_master'))return [];const isDeDust=a.interfaces.includes('dedust_pool'),isSton=a.interfaces.some(i=>/^stonfi_pool(?:_v[12](?:_[a-z0-9_]+)?)?$/.test(i));if(isDeDust===isSton)return [];const platform=isDeDust?'DeDust':'STON.fi';return [{id:`lp:${raw(b.address)}`,platform,kind:'lp',label:b.symbol||'LP',amount:units(b.balance,b.decimals),status:'position',contract:raw(b.address),source:'TonAPI jetton balance + pool interface',note:'LP-токены в кошельке; не стоимость активов пула. Фарминг и незавершённые депозиты отдельно.'}];});}
 // Exactly one page or one pool per queue delivery. No unbounded loops.
-export async function advance(s,{get,jvaultPool,getDirectory,saveDirectory,getAccounts,depositPool}){
+export async function advance(s,{get,jvaultPool,getDirectory,saveDirectory,getAccounts,depositPool,legacyReader,rafflesTokens,rafflesReader}){
   if(s.phase==='resolve'){s.wallet=await resolve(s.input,get);s.phase='nft';}
   else if(s.phase==='nft'){
-    try{const a=array(await get(`${TON}/accounts/${s.wallet}/nfts?indirect_ownership=true&limit=20&offset=${s.offset}`),'nft_items');append(s,nftPositions(a,s.wallet));s.ownedNfts??=[];for(const n of a)if(n.owner?.address&&raw(n.owner.address)===s.wallet)s.ownedNfts.push(n.address);s.offset+=a.length;
+    try{const a=array(await get(`${TON}/accounts/${s.wallet}/nfts?indirect_ownership=true&limit=20&offset=${s.offset}`),'nft_items');append(s,nftPositions(a,s.wallet));s.ownedNfts??=[];s.legacyCandidates??=[];for(const n of a)if(n.owner?.address&&raw(n.owner.address)===s.wallet){s.ownedNfts.push(n.address);const version=legacyHashes[n.code_hash];if(version&&n.collection?.address&&!s.legacyCandidates.some(c=>c.address===n.address))s.legacyCandidates.push({address:n.address,collection:n.collection.address,version});}s.offset+=a.length;
       if(a.length<20||s.offset>=2000){cover(s,'NFT','partial',`Прочитано ${s.offset} NFT. ${a.length<20?'Все страницы TonAPI.':'Достигнут предел 2000.'} Только распознанное косвенное владение.`);s.phase='defi';}}
     catch(e){cover(s,'NFT','error',`${reason(e)}; сохранены результаты первых ${s.offset} NFT.`);s.phase='defi';}
   }else if(s.phase==='defi'){
@@ -50,7 +52,18 @@ export async function advance(s,{get,jvaultPool,getDirectory,saveDirectory,getAc
     try{const r=farmPositions(await get(`https://api.ston.fi/v1/wallets/${s.wallet}/farms`),s.ownedNfts||[]);append(s,r.positions);cover(s,'STON.fi farms','partial',`Подтверждено NFT: ${r.positions.length}. Не подтверждено по текущему NFT-списку: ${r.unmatched}.`);}catch(e){cover(s,'STON.fi farms','error',reason(e));}s.phase='deposits';s.depositIndex=0;
   }else if(s.phase==='deposits'){
     const pools=s.depositPools||[];if(s.depositIndex<Math.min(pools.length,8)&&depositPool){const p=pools[s.depositIndex++];try{append(s,await depositPool(p,s.wallet));}catch(e){s.depositErrors=(s.depositErrors||0)+1;}}
-    else{cover(s,'DeDust deposits',s.depositErrors?'error':'partial',`Проверено ${s.depositIndex||0}/${pools.length} пулов, ошибки: ${s.depositErrors||0}. Только пулы из балансов/исторических LP-кандидатов; депозиты до первого выпуска LP могут отсутствовать.`);s.phase='finish';}
+    else{cover(s,'DeDust deposits',s.depositErrors?'error':'partial',`Проверено ${s.depositIndex||0}/${pools.length} пулов, ошибки: ${s.depositErrors||0}. Только пулы из балансов/исторических LP-кандидатов; депозиты до первого выпуска LP могут отсутствовать.`);s.phase='legacy';s.legacyIndex=0;}
+  }else if(s.phase==='legacy'){
+    const candidates=s.legacyCandidates||[];if(s.legacyIndex<Math.min(candidates.length,12)&&legacyReader){const p=candidates[s.legacyIndex++];try{append(s,await legacyReader(p,s.wallet));}catch(e){s.legacyErrors=(s.legacyErrors||0)+1;}}
+    else{cover(s,'JVault legacy',s.legacyErrors?'error':'partial',`Проверено ${s.legacyIndex||0}/${candidates.length} NFT по двум исходным code hash; другие версии не распознаны. Ошибки: ${s.legacyErrors||0}.`);s.phase='raffles-index';}
+  }else if(s.phase==='raffles-index'){
+    try{const r=await rafflesTokens(s.wallet);s.rafflesTokens=r.tokens;s.rafflesAge=r.age;s.rafflesOffset=0;s.rafflesCandidates=[];s.phase='raffles-token';}catch(e){cover(s,'Ton Raffles','error','Индекс владельцев недоступен; требуется обновление каталога.');s.phase='finish';}
+  }else if(s.phase==='raffles-token'){
+    if(s.rafflesOffset<Math.min(s.rafflesTokens.length,24)){const token=s.rafflesTokens[s.rafflesOffset++];try{const data=await get(`https://api.tonraffles.app/api/v2/lock/${Address.parse(token).toString()}`);for(const c of selectLocks(data,s.wallet,token))if(!s.rafflesCandidates.some(x=>x.address===c.address))s.rafflesCandidates.push(c);}catch(e){s.rafflesErrors=(s.rafflesErrors||0)+1;}}
+    else{s.rafflesLockIndex=0;s.phase='raffles-lock';}
+  }else if(s.phase==='raffles-lock'){
+    if(s.rafflesLockIndex<Math.min(s.rafflesCandidates.length,16)){const c=s.rafflesCandidates[s.rafflesLockIndex++];try{append(s,await rafflesReader(c,s.wallet));}catch(e){s.rafflesErrors=(s.rafflesErrors||0)+1;}}
+    else{cover(s,'Ton Raffles',s.rafflesErrors?'error':'partial',`Проверено ${s.rafflesLockIndex}/${s.rafflesCandidates.length} lock v2 по ${s.rafflesOffset}/${s.rafflesTokens.length} токенам; ошибки ${s.rafflesErrors||0}. Каталог: ${Math.round(s.rafflesAge/3600000)} ч. назад. Иные версии не покрыты.`);s.phase='finish';}
   }
   if(s.phase==='finish'){for(const name of pending)cover(s,name,'pending','Будет подключено отдельным адаптером.');s.phase='done';s.checkedAt=new Date().toISOString();}
   s.seq++;return s;
