@@ -6,3 +6,4 @@ wrangler.json
 .wrangler/
 .dev.vars*
 raffles-index.generated.sql
+market-index.generated.sql
