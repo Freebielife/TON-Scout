@@ -24,6 +24,11 @@ jobs:
       - run: node --test scout.test.mjs worker.test.mjs
       - run: node configure-worker.mjs
       - run: npx wrangler d1 execute ton-scout --remote --file=schema.sql
+      - name: Refresh public Raffles index
+        continue-on-error: true
+        run: |
+          node raffles-index.mjs
+          npx wrangler d1 execute ton-scout --remote --file=raffles-index.generated.sql
       - run: npx wrangler deploy
       - name: Configure secrets
         env:
