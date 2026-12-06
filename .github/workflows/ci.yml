@@ -1,0 +1,23 @@
+name: TON Scout CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - run: node --test scout.test.mjs worker.test.mjs
+      - run: node configure-worker.mjs
+        env:
+          CF_D1_DATABASE_ID: '00000000-0000-0000-0000-000000000000'
+      - run: npx wrangler deploy --dry-run --outdir dist
