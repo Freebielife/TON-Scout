@@ -3,18 +3,24 @@ import { JVault, ToncenterProvider } from '@jvault/sdk';
 const TON='https://tonapi.io/v2';
 const pos=v=>BigInt(v??0)>0n;
 const pending=['JVault legacy','STON.fi LP/farms','DeDust LP/deposits','Ton Raffles','MarketApp rent','WebDOM direct'];
-export function newJob(input){return {input,wallet:null,phase:'resolve',offset:0,positions:[],coverage:[],held:[],pools:[],poolIndex:0,failures:0,seq:0};}
+export const MAX_SCAN_MS=300000;
+export const CACHE_TTL_MS=3600000;
+export function newJob(input){return {input,wallet:null,phase:'resolve',offset:0,positions:[],coverage:[],held:[],pools:[],directory:[],poolIndex:0,failures:0,seq:0};}
 const append=(s,items)=>{const seen=new Set(s.positions.map(p=>p.id));for(const p of items)if(!seen.has(p.id)){s.positions.push(p);seen.add(p.id);}};
 const cover=(s,name,status,note)=>s.coverage.push({name,status,note});
 const reason=e=>/^Source HTTP \d{3}$/.test(e?.message)?e.message:'Ошибка сети или формата ответа';
 const array=(x,k)=>{if(!Array.isArray(x?.[k]))throw Error('schema');return x[k];};
 export async function readJVault(pool,wallet,env){
-  const provider=new ToncenterProvider({apiKey:env.TONCENTER_API_KEY,maxConcurrent:1,rps:1});
-  const client=new JVault({provider});const chain=await client.getPool(pool.address);const jetton=chain.lockJetton;
-  return (await client.getPositions(pool.address,wallet)).filter(p=>pos(p.total)||p.pendingRewards.some(r=>pos(r.amount))).map(p=>({id:p.stakeWalletAddress,platform:'JVault',kind:'staking',label:jetton.symbol||pool.name,amount:units(p.total,jetton.decimals),status:pos(p.matured)?'matured':'position',contract:p.stakeWalletAddress,source:'JVault staking-v2 SDK',note:`Созрело: ${units(p.matured,jetton.decimals)}; награды: ${p.pendingRewards.filter(r=>pos(r.amount)).map(r=>`${units(r.amount,r.jetton?.decimals)} ${r.jetton?.symbol||'?'}`).join(', ')||'—'}`}));
+  const signal=AbortSignal.timeout(45000);
+  const provider=new ToncenterProvider({apiKey:env.TONCENTER_API_KEY,maxConcurrent:1,rps:1,retry:{maxAttempts:2,respectRetryAfter:false}});
+  const client=new JVault({provider});const chain=await client.getPool(pool.address,{signal});const jetton=chain.lockJetton;
+  return (await client.getPositions(pool.address,wallet,{signal})).filter(p=>pos(p.total)||p.pendingRewards.some(r=>pos(r.amount))).map(p=>({id:p.stakeWalletAddress,platform:'JVault',kind:'staking',label:jetton.symbol||pool.name,amount:units(p.total,jetton.decimals),status:pos(p.matured)?'matured':'position',contract:p.stakeWalletAddress,source:'JVault staking-v2 SDK',note:`Созрело: ${units(p.matured,jetton.decimals)}; награды: ${p.pendingRewards.filter(r=>pos(r.amount)).map(r=>`${units(r.amount,r.jetton?.decimals)} ${r.jetton?.symbol||'?'}`).join(', ')||'—'}`}));
 }
+export function matchPools(directory,held){const addresses=new Set(held);return directory.filter(p=>p.receipts.some(a=>addresses.has(a))).map(({address,name})=>({address,name}));}
+export function finishEarly(s,why){for(const name of ['NFT','DeFi','JVault v2'])if(!s.coverage.some(c=>c.name===name))cover(s,name,'partial',`Не завершено: ${why}.`);for(const name of pending)if(!s.coverage.some(c=>c.name===name))cover(s,name,'pending','Будет подключено отдельным адаптером.');s.phase='done';s.stopReason=why;s.checkedAt=new Date().toISOString();s.seq++;return s;}
+export function progressText(s,now=Date.now()){const labels={resolve:'Определение адреса',nft:`NFT — просмотрено ${s.offset}`,defi:'EVAA / DeFi',jettons:'Токены кошелька', 'jvault-directory':`Каталог JVault — ${s.offset}`, 'jvault-pool':`JVault — ${s.poolIndex}/${Math.min(s.pools.length,24)} пулов`,done:'Завершено'};return `🔎 TON Scout\n${labels[s.phase]||'Подготовка отчёта'}\nНайдено позиций: ${s.positions.filter(p=>p.status!=='debt').length}\nПрошло: ${Math.max(0,Math.floor((now-s.startedAt)/1000))} сек.`;}
 // Exactly one page or one pool per queue delivery. No unbounded loops.
-export async function advance(s,{get,jvaultPool}){
+export async function advance(s,{get,jvaultPool,getDirectory,saveDirectory}){
   if(s.phase==='resolve'){s.wallet=await resolve(s.input,get);s.phase='nft';}
   else if(s.phase==='nft'){
     try{const a=array(await get(`${TON}/accounts/${s.wallet}/nfts?indirect_ownership=true&limit=20&offset=${s.offset}`),'nft_items');append(s,nftPositions(a,s.wallet));s.offset+=a.length;
@@ -23,11 +29,11 @@ export async function advance(s,{get,jvaultPool}){
   }else if(s.phase==='defi'){
     try{append(s,defiPositions(await get(`${TON}/accounts/${s.wallet}/defi/assets`)));cover(s,'DeFi','partial','Позиции, распознанные TonAPI; долги отдельно.');}catch(e){cover(s,'DeFi','error',reason(e));}s.phase='jettons';
   }else if(s.phase==='jettons'){
-    try{const a=array(await get(`${TON}/accounts/${s.wallet}/jettons`),'balances');s.held=a.filter(b=>pos(b.balance)).map(b=>raw(b.jetton.address));s.offset=0;s.phase='jvault-directory';}
+    try{const a=array(await get(`${TON}/accounts/${s.wallet}/jettons`),'balances');s.held=a.filter(b=>pos(b.balance)).map(b=>raw(b.jetton.address));s.offset=0;s.phase='jvault-directory';const cached=await getDirectory?.().catch(()=>null);if(cached){s.pools=matchPools(cached,s.held);s.directoryComplete=true;s.phase='jvault-pool';}}
     catch(e){cover(s,'JVault v2','error',`Не удалось получить receipt-токены: ${reason(e)}`);s.phase='finish';}
   }else if(s.phase==='jvault-directory'){
-    try{const a=array(await get(`https://jvault.xyz/api/v1/staking/pools?limit=10&offset=${s.offset}&include_unlisted=true`),'pools');const held=new Set(s.held);for(const p of a)if(p.lock_periods?.some(l=>l.st_jetton_minter&&held.has(raw(l.st_jetton_minter)))&&!s.pools.some(x=>x.address===p.address))s.pools.push({address:p.address,name:p.name});s.offset+=a.length;
-      if(a.length<10||s.offset>=2000){s.directoryComplete=a.length<10;s.phase='jvault-pool';}}
+    try{if(!s.directory&&s.offset>0){s.offset=0;s.pools=[];}const a=array(await get(`https://jvault.xyz/api/v1/staking/pools?limit=10&offset=${s.offset}&include_unlisted=true`),'pools');s.directory??=[];for(const p of a){const entry={address:p.address,name:p.name,receipts:(p.lock_periods||[]).filter(l=>l.st_jetton_minter).map(l=>raw(l.st_jetton_minter))};if(!s.directory.some(x=>x.address===entry.address))s.directory.push(entry);}s.pools=matchPools(s.directory,s.held);s.offset+=a.length;
+      if(a.length<10||s.offset>=2000){s.directoryComplete=a.length<10;s.phase='jvault-pool';if(s.directoryComplete&&saveDirectory)await saveDirectory(s.directory).catch(()=>{});delete s.directory;}}
     catch(e){s.directoryError=reason(e);s.phase='jvault-pool';}
   }else if(s.phase==='jvault-pool'){
     if(s.poolIndex<Math.min(s.pools.length,24)){const p=s.pools[s.poolIndex++];try{append(s,await jvaultPool(p,s.wallet));}catch(e){s.failures++;s.jvaultError=reason(e);}}
