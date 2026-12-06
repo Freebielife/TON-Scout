@@ -1,5 +1,6 @@
 // Cloudflare Free MVP. Independent from the Node long-polling entry point.
 import { resolve, nftPositions, defiPositions } from './scout.mjs';
+import { newJob, advance, readJVault } from './scan-stages.mjs';
 
 const TON = 'https://tonapi.io/v2';
 const esc = x => String(x ?? '').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
@@ -39,9 +40,9 @@ function api(env) {
     const d=await r.json();if(!d.ok)throw Error(`Telegram ${method}: API error`);return d.result;
   };
 }
-function source(env){let next=0;return async url=>{const delay=next-Date.now();if(delay>0)await new Promise(r=>setTimeout(r,delay));next=Date.now()+1100;const headers={Accept:'application/json'};if(env.TONAPI_KEY)headers.Authorization=`Bearer ${env.TONAPI_KEY}`;const r=await fetch(url,{headers,signal:AbortSignal.timeout(12000)});if(!r.ok)throw Error(`Source HTTP ${r.status}`);return r.json();};}
-function summary(r){const count=new Map();let debt=0;for(const p of r.positions){if(p.status==='debt'){debt++;continue;}count.set(p.platform,(count.get(p.platform)||0)+1);}return `<b>🔎 TON Scout · Beta</b>\n<code>${esc(r.wallet)}</code>\n\nПозиций: <b>${r.positions.length-debt}</b>\nДолговых позиций: ${debt}\n\n${[...count].map(([k,v])=>`• ${esc(k)} — ${v}`).join('\n')}\n\n<i>Облегчённая проверка; не полный аудит. Отсутствие результатов не означает отсутствие активов.</i>`;}
-function detail(r,page){const pages=Math.max(1,Math.ceil(r.positions.length/5));page=Math.max(0,Math.min(page,pages-1));const rows=r.positions.slice(page*5,page*5+5);return {text:`<b>Позиции ${page+1}/${pages}</b>\n\n${rows.map(p=>`<b>${esc(p.platform).slice(0,120)} · ${esc(p.label).slice(0,120)}</b>\n${p.status==='debt'?'⚠️ Долг ':''}${esc(p.amount||'')}\n<a href="https://tonviewer.com/${encodeURIComponent(p.contract)}">Контракт</a>`).join('\n\n')||'Нет результатов в проверенных источниках.'}`,buttons:[[btn('◀',`p:${Math.max(0,page-1)}`),btn('▶',`p:${Math.min(pages-1,page+1)}`)],[btn('Назад','report')]]};}
+function source(env){let next=0;return async url=>{const delay=next-Date.now();if(delay>0)await new Promise(r=>setTimeout(r,delay));next=Date.now()+1100;const headers={Accept:'application/json'};if(env.TONAPI_KEY&&new URL(url).origin==='https://tonapi.io')headers.Authorization=`Bearer ${env.TONAPI_KEY}`;const r=await fetch(url,{headers,signal:AbortSignal.timeout(12000)});if(!r.ok)throw Error(`Source HTTP ${r.status}`);return r.json();};}
+function summary(r){const count=new Map();let debt=0;for(const p of r.positions){if(p.status==='debt'){debt++;continue;}count.set(p.platform,(count.get(p.platform)||0)+1);}const errors=r.coverage.filter(c=>c.status==='error').map(c=>esc(c.name));return `<b>🔎 TON Scout · Beta 0.2</b>\n<code>${esc(r.wallet)}</code>\n\nПозиций: <b>${r.positions.length-debt}</b>\nДолговых позиций: ${debt}\n\n${[...count].map(([k,v])=>`• ${esc(k)} — ${v}`).join('\n')}${errors.length?'\n⚠️ Ошибки источников: '+errors.join(', '):''}\n\n<i>Не полный аудит. Отсутствие результатов не означает отсутствие активов.</i>`;}
+function detail(r,page){const pages=Math.max(1,Math.ceil(r.positions.length/5));page=Math.max(0,Math.min(page,pages-1));const rows=r.positions.slice(page*5,page*5+5);return {text:`<b>Позиции ${page+1}/${pages}</b>\n\n${rows.map(p=>`<b>${esc(String(p.platform).slice(0,80))} · ${esc(String(p.label).slice(0,80))}</b>\n${p.status==='debt'?'⚠️ Долг ':''}${esc(p.amount||'')}${p.note?'\n'+esc(p.note.slice(0,180)):''}\n<a href="https://tonviewer.com/${encodeURIComponent(p.contract)}">Контракт</a>`).join('\n\n')||'Нет результатов в проверенных источниках.'}`,buttons:[[btn('◀',`p:${Math.max(0,page-1)}`),btn('▶',`p:${Math.min(pages-1,page+1)}`)],[btn('Назад','report')]]};}
 async function handle(update,env){
   const q=update.callback_query,m=q?.message||update.message;if(!m||m.chat?.type!=='private')return;
   const chat=m.chat.id,tg=api(env),db=env.DB;
@@ -59,12 +60,26 @@ async function handle(update,env){
   // Atomic per-chat cooldown; duplicate/repeated scans do not consume API quota.
   const now=Date.now();const gate=await db.prepare('INSERT INTO scan_gate(chat_id,ts) VALUES (?,?) ON CONFLICT(chat_id) DO UPDATE SET ts=excluded.ts WHERE scan_gate.ts < ?').bind(chat,now,now-60000).run();
   if(!gate.meta.changes)return send('Повторите поиск через минуту.');
-  try{await send('🔎 Проверяю публичные данные…',[]);const r=await freeScan(input,source(env));await db.prepare('INSERT INTO reports(chat_id,report) VALUES (?,?) ON CONFLICT(chat_id) DO UPDATE SET report=excluded.report').bind(chat,JSON.stringify(r)).run();return send(summary(r),resultMenu);}catch{return send('Не удалось проверить адрес или источник. Повторите позже.');}
+  const old=await db.prepare('SELECT state FROM scan_jobs WHERE chat_id=?').bind(chat).first();if(old){const s=JSON.parse(old.state);if(s.phase!=='done'&&Date.now()-s.startedAt<600000)return send('Поиск ещё выполняется.');}
+  const jobId=String(update.update_id);const state={...newJob(input),startedAt:Date.now()};
+  await db.prepare('INSERT INTO scan_jobs(chat_id,job_id,state) VALUES (?,?,?) ON CONFLICT(chat_id) DO UPDATE SET job_id=excluded.job_id,state=excluded.state').bind(chat,jobId,JSON.stringify(state)).run();
+  await env.UPDATES.send({type:'scan-stage',chat,jobId,seq:0});
+  await send('🔎 Проверяю NFT, DeFi и JVault. Расширенный поиск может занять несколько минут.',[]);
+}
+
+async function processStage(msg,env){
+  const {chat,jobId,seq}=msg,db=env.DB,tg=api(env);const row=await db.prepare('SELECT job_id,state FROM scan_jobs WHERE chat_id=?').bind(chat).first();if(!row||row.job_id!==jobId)return;const s=JSON.parse(row.state);
+  if(s.seq<seq)return;
+  if(s.phase==='done'){if(s.delivered)return;}
+  else if(s.seq===seq){try{await advance(s,{get:source(env),jvaultPool:(p,w)=>readJVault(p,w,env)});}catch(e){s.phase='done';s.coverage.push({name:'Адрес',status:'error',note:/^Source HTTP \d{3}$/.test(e.message)?e.message:'Не удалось определить адрес.'});s.checkedAt=new Date().toISOString();s.seq++;}await db.prepare('UPDATE scan_jobs SET state=? WHERE chat_id=? AND job_id=?').bind(JSON.stringify(s),chat,jobId).run();}
+  if(s.phase!=='done'){await env.UPDATES.send({type:'scan-stage',chat,jobId,seq:s.seq},{delaySeconds:2});return;}
+  const r={wallet:s.wallet,positions:s.positions,coverage:s.coverage,checkedAt:s.checkedAt};if(s.wallet)await db.prepare('INSERT INTO reports(chat_id,report) VALUES (?,?) ON CONFLICT(chat_id) DO UPDATE SET report=excluded.report').bind(chat,JSON.stringify(r)).run();
+  await tg('sendMessage',{chat_id:chat,text:s.wallet?summary(r):'Не удалось определить адрес. Проверьте ввод и попробуйте снова.',parse_mode:'HTML',link_preview_options:{is_disabled:true},reply_markup:{inline_keyboard:s.wallet?resultMenu:menu}});s.delivered=true;await db.prepare('UPDATE scan_jobs SET state=? WHERE chat_id=? AND job_id=?').bind(JSON.stringify(s),chat,jobId).run();
 }
 
 export default {
   async fetch(request,env){const url=new URL(request.url);if(request.method==='GET'&&url.pathname==='/health')return jsonResponse({service:'ton-scout',mode:'free-beta'});if(request.method!=='POST'||url.pathname!=='/telegram')return jsonResponse({error:'not found'},404);
     if(!env.WEBHOOK_SECRET||request.headers.get('X-Telegram-Bot-Api-Secret-Token')!==env.WEBHOOK_SECRET)return jsonResponse({error:'unauthorized'},401);
     let u;try{u=await request.json();}catch{return jsonResponse({error:'invalid JSON'},400);}if(!Number.isSafeInteger(u.update_id))return jsonResponse({error:'invalid update'},400);await env.UPDATES.send(u);return jsonResponse({ok:true});},
-  async queue(batch,env){for(const msg of batch.messages){try{await handle(msg.body,env);msg.ack();}catch{msg.retry();}}}
+  async queue(batch,env){for(const msg of batch.messages){try{if(msg.body.type==='scan-stage')await processStage(msg.body,env);else await handle(msg.body,env);msg.ack();}catch{msg.retry();}}}
 };
