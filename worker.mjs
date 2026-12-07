@@ -170,6 +170,25 @@ export default {
   async fetch(request,env){const url=new URL(request.url);if(request.method==='GET'&&url.pathname==='/health')return jsonResponse({service:'ton-scout',mode:'free-beta'});if(request.method!=='POST'||url.pathname!=='/telegram')return jsonResponse({error:'not found'},404);
     if(!env.WEBHOOK_SECRET||request.headers.get('X-Telegram-Bot-Api-Secret-Token')!==env.WEBHOOK_SECRET)return jsonResponse({error:'unauthorized'},401);
     let u;try{u=await request.json();}catch{return jsonResponse({error:'invalid JSON'},400);}if(!Number.isSafeInteger(u.update_id))return jsonResponse({error:'invalid update'},400);await env.UPDATES.send(u);return jsonResponse({ok:true});},
-  async queue(batch,env){for(const msg of batch.messages){try{if(msg.body.type==='scan-stage')await processStage(msg.body,env);else await handle(msg.body,env);msg.ack();}catch(e){console.error('TON Scout queue failure',msg.body?.type==='scan-stage'?'scan-stage':'telegram-update',e?.name||'Error',String(e?.message||'').replace(/bot[0-9]+:[\w-]+/g,'[redacted]').slice(0,200));msg.retry();}}}
+  async queue(batch,env){
+    for(const msg of batch.messages){
+      try{if(msg.body.type==='scan-stage')await processStage(msg.body,env);else await handle(msg.body,env);msg.ack();}
+      catch(e){
+        const isStage=msg.body?.type==='scan-stage',quota=/D1_ERROR.*(?:row (?:read|write)|daily).*limit/i.test(String(e?.message||''));
+        console.error('TON Scout queue failure',isStage?'scan-stage':'telegram-update',e?.name||'Error',String(e?.message||'').replace(/bot[0-9]+:[\w-]+/g,'[redacted]').slice(0,200));
+        // A permanent daily quota error cannot be healed by immediate queue retries.
+        // Keep persisted scan state for the watchdog; tell interactive users why we paused.
+        if(quota){
+          if(!isStage){const q=msg.body.callback_query,m=q?.message||msg.body.message,chosen=/^lang:(ru|en)$/.exec(q?.data||''),lang=chosen?.[1]||((q?.from||m?.from)?.language_code?.startsWith('en')?'en':'ru');
+            if(m?.chat?.type==='private')try{await sendText(api(env),m.chat.id,tr(lang,'storageLimit'),languageMenu);}catch{msg.retry();continue;}
+          }
+          msg.ack();continue;
+        }
+        // Failed interactive actions must not look like inert buttons. Keep retries for
+        // transient faults and notify only on the final configured attempt.
+        if(!isStage&&(msg.attempts||1)>=3){const q=msg.body.callback_query,m=q?.message||msg.body.message;if(m?.chat?.type==='private')try{await sendText(api(env),m.chat.id,tr(/^lang:en$/.test(q?.data||'')?'en':'ru','technicalError'));}catch{}}
+        msg.retry();
+      }
+    }
+  }
 };
-

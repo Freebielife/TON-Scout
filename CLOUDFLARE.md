@@ -1,3 +1,7 @@
+## Language onboarding quota handling
+
+Language buttons use standard 🇷🇺 / 🇬🇧 emoji. If D1 rejects a data write because of its daily quota, an interactive update now sends a localized limit notice and is acknowledged rather than silently failing through immediate retries. The language is not represented as saved when storage rejected it. Persisted scan jobs remain recoverable by the watchdog. Deployment performs one labelled source-cache write probe (nonblocking) to distinguish schema migration success from actual data-write availability.
+
 ## Beta 0.12 — minimalist navigation
 
 Production now uses per-search service selection instead of a fixed test group.

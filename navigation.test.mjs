@@ -69,12 +69,12 @@ test('known flag numbers are resolved to Telegram IDs; unknown services stay und
  assert.equal(flags.getgems,'10007');assert.equal(flags.jvault,'10167');assert.equal(flags.marketapp,undefined);assert.throws(()=>flagsFromSet({name:'other'}));
 });
 
-function harness(){
+function harness({quota=false}={}){
  const sqlite=new DatabaseSync(':memory:');sqlite.exec(readFileSync(new URL('./schema.sql',import.meta.url),'utf8'));
  const DB={prepare(sql){return {bind(...v){return {
   first:async()=>sqlite.prepare(sql).get(...v)||null,
   all:async()=>({results:sqlite.prepare(sql).all(...v)}),
-  run:async()=>({meta:{changes:Number(sqlite.prepare(sql).run(...v).changes)}})
+  run:async()=>{if(quota)throw Error("D1_ERROR: Your account has exceeded D1's free tier daily row write limit.");return {meta:{changes:Number(sqlite.prepare(sql).run(...v).changes)}};}
  };}};}};
  const queue=[],sent=[],sourceUrls=[],events=[];let messageId=10,updateId=1;
  const env={DB,BOT_TOKEN:'test',UPDATES:{send:async msg=>{events.push('queued');queue.push(msg);}}};
@@ -102,4 +102,12 @@ test('end-to-end onboarding, validation, empty selection, toggle replay, start r
 });
 test('stale project selector cannot change a newer wallet session; all and clear work across pages',async()=>{
  const h=harness();try{await h.callback('lang:ru');await h.text(a);const old=h.session().id;await h.text(a);const s=h.session();await h.callback(`pick:${old}:getgems`);assert.deepEqual(h.session().services,[]);await h.callback(`all:${s.id}`);assert.deepEqual(h.session().services,SERVICE_IDS);await h.callback(`page:${s.id}:2`);assert.equal(h.session().page,2);await h.callback(`none:${s.id}`);assert.deepEqual(h.session().services,[]);}finally{h.close();}
+});
+
+test('language selection reports exhausted D1 quota instead of silently retrying',async()=>{
+ const h=harness({quota:true});try{
+  await h.text('/start');assert.equal(h.sent.at(-1).body.reply_markup.inline_keyboard[0][0].text,'🇷🇺 Русский');
+  await h.callback('lang:ru');assert.match(h.sent.at(-1).body.text,/Исчерпан суточный лимит/);assert.equal(h.sourceUrls.length,0);assert.equal(h.session(),null);
+  await h.callback('lang:en');assert.match(h.sent.at(-1).body.text,/daily Cloudflare database limit/);assert.equal(h.sent.at(-1).body.reply_markup.inline_keyboard[0][1].text,'🇬🇧 English');
+ }finally{h.close();}
 });

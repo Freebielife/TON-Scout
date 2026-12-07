@@ -26,6 +26,9 @@ jobs:
       - run: node --test scout.test.mjs worker.test.mjs
       - run: node configure-worker.mjs
       - run: npx wrangler d1 execute ton-scout --remote --file=schema.sql
+      - name: Check database write availability
+        continue-on-error: true
+        run: npx wrangler d1 execute ton-scout --remote --command "INSERT INTO source_cache(name,data,updated_at) VALUES ('ui-storage-health','{}',unixepoch()*1000) ON CONFLICT(name) DO UPDATE SET updated_at=excluded.updated_at"
       - name: Prepare approved project emoji flags
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
