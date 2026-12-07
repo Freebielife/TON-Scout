@@ -1,6 +1,8 @@
 name: Deploy TON Scout to Cloudflare
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
 permissions:
   contents: read
 concurrency:
