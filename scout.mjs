@@ -41,13 +41,17 @@ export async function nfts(wallet,get=json) {
   }
   return {all,complete};
 }
+const marketApp=raw('EQCanLgK370WYvUQh2bXM1WsLAMwT9odJaR5Zw40781ysx2O');
 export function nftPositions(all,wallet){
-  return all.filter(n=>n.owner?.address && raw(n.owner.address)!==wallet).map(n=>({
-    id:n.address, platform:n.sale?.market?.name || 'NFT / indirect', kind:n.sale?'listing':'indirect',
-    label:n.metadata?.name || n.collection?.name || 'NFT', contract:n.address,
-    status:n.sale?'listed':'review', source:'TonAPI indirect ownership',
-    note:'Не подтверждает право немедленного вывода; проверить контракт.',
-  }));
+  return all.flatMap(n=>{
+    if(!n.owner?.address||raw(n.owner.address)===wallet)return [];
+    const sale=n.sale, market=sale?.market;
+    if(sale&&(!sale.owner?.address||raw(sale.owner.address)!==wallet||!sale.address||raw(sale.address)!==raw(n.owner.address)))return [];
+    const name=market?.name||'NFT / indirect';
+    if(/rent|rental|аренд/i.test(name))return [];
+    const platform=market?.address&&raw(market.address)===marketApp?'MarketApp':/fragment/i.test(name)?'Fragment':name;
+    return [{id:n.address,platform,kind:sale?'listing':'indirect',label:n.metadata?.name||n.collection?.name||'NFT',contract:n.address,status:sale?'listed':'review',source:'TonAPI indirect ownership',note:sale?'Активная продажа по индексу TonAPI; указан владелец.':'Косвенное владение; продажа не подтверждена.'}];
+  });
 }
 export function defiPositions(data){
   return list(data,'assets').filter(x=>positive(x.amount)).map((x,i)=>({

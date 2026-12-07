@@ -30,14 +30,6 @@ jobs:
           node raffles-index.mjs
           npx wrangler d1 execute ton-scout --remote --file=raffles-index.generated.sql
       - run: npx wrangler deploy
-      - name: Refresh MarketApp rental index
-        continue-on-error: true
-        timeout-minutes: 8
-        env:
-          MARKETAPP_API_KEY: ${{ secrets.MARKETAPP_API_KEY }}
-        run: |
-          node marketapp-index.mjs
-          npx wrangler d1 execute ton-scout --remote --file=market-index.generated.sql
       - name: Configure secrets
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
