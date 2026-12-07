@@ -32,3 +32,11 @@ test('MarketApp unknown contract code is rejected',()=>{const boc=beginCell().st
 test('MarketApp listing requires current escrow and matching seller',()=>{const x={address:b,owner:{address:b},sale:{address:b,owner:{address:a},market:{address:'EQCanLgK370WYvUQh2bXM1WsLAMwT9odJaR5Zw40781ysx2O'}}};assert.equal(nftPositions([x],a)[0].platform,'MarketApp');assert.equal(nftPositions([{...x,sale:{...x.sale,owner:{address:b}}}],a).length,0);});
 test('Fragment auction belongs to actual current owner',()=>{const n={address:b,label:'@test'};assert.equal(fragmentPosition({owner:a,minBid:1000000000n,end:2000},n,a,1000).platform,'Fragment');assert.equal(fragmentPosition({owner:b,minBid:1n,end:2000},n,a),null);});
 test('rental stage is retired even for persisted jobs',async()=>{const s={...newJob(a),wallet:a,phase:'market-index'};await advance(s,{});assert.equal(s.phase,'fragment-check');await advance(s,{});assert.equal(s.phase,'done');assert.ok(s.coverage.some(c=>c.name==='Fragment auctions'));});
+test('marketplace test mode skips other sources and reports only target listings',async()=>{
+  const c='0:'+'c'.repeat(64),d='0:'+'d'.repeat(64);const s=newJob(a,'marketplaces');const seen=[];
+  const get=async url=>{seen.push(url);assert.ok(url.includes('/nfts?'));return {nft_items:[{address:b,owner:{address:c},sale:{address:c,owner:{address:a},market:{name:'MarketApp'}}},{address:d,owner:{address:c},sale:{address:c,owner:{address:a},market:{name:'Getgems'}}},{address:c,owner:{address:a},collection:{address:'EQCA14o1-VWhS2efqoh_9M1b_A9DtKTuoqfmkn83AbJzwnPi'},metadata:{name:'@test'}}]};};
+  let checks=0;const fragmentReader=async n=>{checks++;return {id:n.address,platform:'Fragment',kind:'listing',status:'listed'};};
+  for(let i=0;i<8&&s.phase!=='done';i++)await advance(s,{get,fragmentReader});
+  assert.equal(s.phase,'done');assert.equal(seen.length,1);assert.match(seen[0],/limit=100/);assert.equal(checks,1);assert.deepEqual(s.positions.map(p=>p.platform),['MarketApp','Fragment']);assert.deepEqual(s.coverage.map(p=>p.name),['NFT','MarketApp sales','Fragment auctions']);
+});
+test('cancelled marketplace test does not claim other services were checked',()=>{const s=newJob(a,'marketplaces');finishEarly(s,'test');assert.deepEqual(s.coverage.map(c=>c.name),['NFT','MarketApp sales','Fragment auctions']);});
