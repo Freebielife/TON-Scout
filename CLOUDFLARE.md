@@ -1,3 +1,19 @@
+## Beta 0.12 — minimalist navigation
+
+Production now uses per-search service selection instead of a fixed test group.
+
+- First contact: explicitly choose Russian or English. `/language` changes it later.
+- Wallet/DNS validation precedes service selection. Invalid/nonexistent addresses and provider failures are distinct. Zero balance is not a rejection criterion.
+- Eighteen existing service adapters, six per page. Selection starts empty; all/clear, previous/next page and different wallet controls. Search requires at least one service. Stale session callbacks and duplicate deliveries cannot toggle another session or start the same search twice.
+- Shared NFT/jetton reads run once. Unselected adapters are skipped before requests; results and coverage are filtered to selected services. Existing adapter coverage limits remain unchanged.
+- Progress has no cancellation button. Queue stages and a minute watchdog enforce a ten-minute overall deadline, preserving partial results. Platform outages may delay delivery beyond this deadline.
+- Completion sends a **new** `sendRichMessage` report with closed `<details>` project blocks and compact two-column tables. Empty projects are hidden; incomplete sources remain visible. Eight positions per initial project block; the rest are accessible with paginated project details. No results are discarded by pagination.
+- If Telegram rejects rich messages, the bot sends a normal HTML report with project detail buttons. Network/429/server errors are retried through the queue, not mistaken for unsupported formatting.
+- Known TONecoFlags ordinals: Getgems #007, Fragment #005, STON.fi #019, DeDust #020, EVAA #030, JVault #167. Deployment resolves one-based set positions through `getStickerSet`; unknown projects stay undecorated. No generic project placeholders. Telegram emoji entitlement still depends on bot/account settings; rejected emoji decoration is removed without blocking navigation/report delivery. The ordinal mapping must be visually checked if the emoji set is reordered.
+- `chat_preferences` stores language and the current selector session (one row per chat). New selections/reset do not automatically launch scans. Cooldown applies only to confirmed starts.
+- Management links are allowlisted protocol links. Getgems NFTs and recognizable Fragment usernames have item links; other services use official application entry points or an explicitly labelled contract explorer. Do not present an application home page as a verified position deep link.
+- Tests use a local SQLite-backed D1 adapter and mocked Telegram/provider responses. Real Telegram rendering and a live source scan still need verification after D1 quota is available.
+
 # TON Scout — Cloudflare Free (beta)
 
 На GitHub находится код. В Cloudflare Worker принимает HTTPS webhook, очередь обрабатывает обновления, D1 сохраняет отчёты и кошельки. GitHub Actions выполняет тесты и ручное развёртывание. Не запускайте одновременно Node long polling и webhook.
@@ -15,7 +31,7 @@
 
 ## Ограничения beta
 
-Оптимизация очереди: одна доставка выполняет до трёх лёгких этапов, с сохранением состояния после группы. Следующий этап не начинается, если группа уже заняла 8 секунд; отдельный сетевой запрос может завершиться позже этой границы. SDK JVault и проверки контрактов остаются отдельными заданиями. Общий тайм-аут 5 минут и восстановление по сохранённому состоянию сохранены. Повторная доставка после сбоя может повторить чтение последних этапов. Экономия операций зависит от маршрута поиска и проверяется на реальном тарифе после сброса квоты.
+Оптимизация очереди: одна доставка выполняет до трёх лёгких этапов, с сохранением состояния после группы. Следующий этап не начинается, если группа уже заняла 8 секунд; отдельный сетевой запрос может завершиться позже этой границы. SDK JVault и проверки контрактов остаются отдельными заданиями. Общий тайм-аут 10 минут и восстановление по сохранённому состоянию сохранены. Повторная доставка после сбоя может повторить чтение последних этапов. Экономия операций зависит от маршрута поиска и проверяется на реальном тарифе после сброса квоты.
 
 D1 Free: 100 000 строк записи в сутки на аккаунт; не запускать полное обновление индекса при каждом деплое.
 
@@ -29,7 +45,7 @@ Beta 0.5: STON.fi wallet farms сообщает NFT-позиции, которы
 
 Beta 0.4: положительные jetton-балансы читаются по 50, затем мастер-контракты проверяются пакетами по 20 через TonAPI accounts bulk. LP-позиция учитывается только при активном контракте с распознанным интерфейсом STON.fi или DeDust и jetton_master. Названия токенов сами по себе не подтверждают принадлежность к DEX. Неподдерживаемые реализации пулов, фарминг, незавершённые депозиты и оценка доли резервов пока не покрыты. Результат 0 означает отсутствие обнаруженных LP в проверенных балансах, а не отсутствие всех DeFi-позиций.
 
-Beta 0.3: прогресс обновляется после этапов примерно раз в 15 секунд; отмена относится к конкретному поиску. Через 5 минут проверка завершает текущий этап и выдаёт частичный отчёт. Cron раз в минуту восстанавливает потерянные задания очереди и завершает просроченные; при сбоях Cloudflare/Telegram дедлайн не гарантирует мгновенную доставку. Каталог JVault кешируется на час после полного чтения, пользовательские позиции по-прежнему читаются с блокчейна. Первый поиск без кеша может быть медленным. Повторный поиск использует общий каталог, не чужие позиции.
+Beta 0.3: прогресс обновляется после этапов примерно раз в 15 секунд; отмена относится к конкретному поиску. Через 10 минут проверка завершает текущий этап и выдаёт частичный отчёт. Cron раз в минуту восстанавливает потерянные задания очереди и завершает просроченные; при сбоях Cloudflare/Telegram дедлайн не гарантирует мгновенную доставку. Каталог JVault кешируется на час после полного чтения, пользовательские позиции по-прежнему читаются с блокчейна. Первый поиск без кеша может быть медленным. Повторный поиск использует общий каталог, не чужие позиции.
 
 Workers Free имеет ограничение CPU и внешних запросов. Beta 0.2 разбивает поиск на отдельные задания очереди с состоянием в D1: NFT по 20 на страницу (до 2000), DeFi assets, jettons, каталог JVault по 10 пулов и отдельная проверка каждого найденного пула v2 (до 24) по receipt-токенам. Для JVault можно добавить необязательный secret TONCENTER_API_KEY. Старые версии и позиции без receipt пока не покрыты; STON.fi/DeDust остаются в исходном Node-движке. Покрытие остальных площадок явно обозначено. Тесты не доказывают производительность на реальном бесплатном тарифе: необходим smoke test после развёртывания. При ошибках API результат не трактуется как отсутствие активов. Сохранённые адреса и последний отчёт хранятся по chat_id, только личный чат. Один поиск в минуту на чат; активная проверка блокирует новую до 10 минут. Очередь обрабатывается последовательно. Не обещаем безлимитное обслуживание.
 
@@ -39,3 +55,4 @@ Workers Free имеет ограничение CPU и внешних запро�
 - https://developers.cloudflare.com/queues/platform/pricing/
 - https://developers.cloudflare.com/d1/get-started/
 - https://core.telegram.org/bots/api#setwebhook
+

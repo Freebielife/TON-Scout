@@ -1,0 +1,105 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {readFileSync} from 'node:fs';
+import worker,{sendReport} from './worker.mjs';
+import {newJob,advance,MAX_SCAN_MS,finishEarly} from './scan-stages.mjs';
+import {SERVICES,SERVICE_IDS} from './services.mjs';
+import {selectionView,validateWallet,reportView,groupView,positionLink} from './ui.mjs';
+import {flagsFromSet} from './sync-flags.mjs';
+
+const a='0:'+'a'.repeat(64),b='0:'+'b'.repeat(64);
+test('wallet validation distinguishes malformed, nonexistent and provider failure; zero balance accepted',async()=>{
+ await assert.rejects(validateWallet('not a wallet',()=>assert.fail('invalid input must not query account')),e=>e.code==='invalid');
+ await assert.rejects(validateWallet(a,async()=>({address:a,status:'nonexist'})),e=>e.code==='absent');
+ await assert.rejects(validateWallet(a,async()=>{throw Error('Source HTTP 429');}),e=>e.code==='network');
+ await assert.rejects(validateWallet(a,async()=>({address:b,status:'active'})),e=>e.code==='network');
+ for(const status of ['active','uninit','frozen'])assert.equal((await validateWallet(a,async()=>({address:a,status,balance:'0'}))).wallet,a);
+ assert.equal((await validateWallet('1613.ton',async u=>u.includes('/dns/')?{wallet:{address:a}}:{address:a,status:'active'})).wallet,a);
+});
+test('selection is empty, cannot start, paginated, and includes only approved known flags',()=>{
+ const s={id:'123',wallet:a,services:[]};let v=selectionView(s,'ru',{getgems:'12345'});
+ assert.match(v.text,/0\/18/);assert.ok(v.rows.flat().find(b=>b.text==='Начать поиск').disabled);
+ assert.equal(v.rows[0][0].icon_custom_emoji_id,'12345');assert.equal(v.rows[1][0].icon_custom_emoji_id,undefined);
+ s.services=['marketapp','fragment'];s.page=1;v=selectionView(s,'en');assert.ok(v.rows.flat().some(b=>b.callback_data==='go:123'));assert.match(v.text,/2\/18/);
+});
+test('custom search rejects empty or invented selections',()=>{
+ assert.throws(()=>newJob(a,'custom',[]));assert.throws(()=>newJob(a,'custom',['invented']));
+});
+test('market-only selection queries NFTs, filters unrelated findings, and never calls DeFi or staking',async()=>{
+ const s={...newJob(a,'custom',['marketapp']),wallet:a,phase:'nft'};let calls=0;
+ const get=async u=>{calls++;assert.match(u,/\/nfts\?/);return {nft_items:[{address:b,owner:{address:b},sale:{address:b,owner:{address:a},market:{name:'MarketApp'}}},{address:'0:'+'c'.repeat(64),owner:{address:b},sale:{address:b,owner:{address:a},market:{name:'Getgems'}}}]};};
+ for(let i=0;i<8&&s.phase!=='done';i++)await advance(s,{get,coffinReader:()=>assert.fail('unselected Coffin queried')});
+ assert.equal(s.phase,'done');assert.equal(calls,1);assert.deepEqual(s.positions.map(p=>p.platform),['MarketApp']);assert.ok(s.coverage.every(c=>['NFT','MarketApp sales'].includes(c.name)));
+});
+test('liquid staking selection skips pool catalogues and checks shared balances once',async()=>{
+ const s={...newJob(a,'custom',['bemo','kton','mytonwallet']),wallet:a,phase:'nft'},seen=[];
+ const get=async u=>{seen.push(u);assert.match(u,/\/jettons\?/);return {balances:[{balance:'1000000000',jetton:{address:'EQCSxGZPHqa3TtnODgMan8CEM0jf6HpY-uon_NMeFgjKqkEY'}}]};};
+ for(let i=0;i<8&&s.phase!=='done';i++)await advance(s,{get,getDirectory:()=>assert.fail('unselected directory queried'),coffinReader:()=>assert.fail('unselected Coffin queried')});
+ assert.equal(s.phase,'done');assert.equal(seen.length,1);assert.deepEqual(s.positions.map(p=>p.platform),['Bemo']);assert.deepEqual(s.coverage.map(c=>c.name),['Bemo','KTON','MyTonWallet Staked']);
+});
+test('Coffin-only selection performs no NFT or jetton queries',async()=>{
+ const s={...newJob(a,'custom',['coffin']),wallet:a,phase:'nft'};let calls=0;
+ await advance(s,{get:()=>assert.fail('unneeded shared data'),coffinReader:async()=>{calls++;return [{id:'x',platform:'Coffin.Meme',status:'debt'}];}});
+ assert.equal(s.phase,'done');assert.equal(calls,1);assert.deepEqual(s.coverage.map(c=>c.name),['Coffin.Meme']);
+});
+test('selected job deadline keeps confirmed positions and only selected coverage',()=>{
+ const s=newJob(a,'custom',['marketapp','jvault']);s.positions=[{id:'ok',platform:'MarketApp'}];finishEarly(s,'deadline');
+ assert.equal(MAX_SCAN_MS,600000);assert.equal(s.positions.length,1);assert.deepEqual(s.coverage.map(c=>c.name),['MarketApp','JVault']);
+});
+test('report uses closed project blocks, bounded tables, safe data and visible source failures',()=>{
+ const r={id:'123',wallet:a,services:['getgems','jvault'],positions:Array.from({length:50},(_,i)=>({id:String(i),platform:'Getgems',label:'<script>&"',contract:b,status:'listed'})),coverage:[{name:'JVault v2',status:'error'}]};
+ const v=reportView(r,'ru',{getgems:'12345'});assert.match(v.html,/<details><summary>/);assert.doesNotMatch(v.html,/<details open/);assert.match(v.html,/<table compact>/);assert.match(v.html,/Показ|Все позиции/);assert.match(v.html,/JVault v2/);assert.doesNotMatch(v.html,/<script>/);assert.match(v.html,/emoji-id="12345"/);assert.equal((v.html.match(/<tr>/g)||[]).length,9);
+ assert.ok(groupView(r,'getgems',12,'en').text.includes('13/13'));assert.equal(groupView(r,'missing',0),null);
+ const no=reportView({...r,positions:[]});assert.doesNotMatch(no.html,/<details>/);assert.match(no.html,/частично/);
+});
+test('report transport sends a new rich message, falls back only on rejection',async()=>{
+ const r={id:'1',wallet:a,positions:[],coverage:[]};let calls=[];
+ await sendReport(async(m,p)=>{calls.push(m);return {message_id:1};},1,r);assert.deepEqual(calls,['sendRichMessage']);
+ calls=[];await sendReport(async(m,p)=>{calls.push(m);if(m==='sendRichMessage')throw Object.assign(Error('unsupported'),{status:404});return {};},1,r);assert.deepEqual(calls,['sendRichMessage','sendMessage']);
+ calls=[];await assert.rejects(sendReport(async(m)=>{calls.push(m);throw Error('network timeout');},1,r));assert.deepEqual(calls,['sendRichMessage']);
+});
+test('management links cannot be injected by token metadata',()=>{
+ assert.equal(positionLink({platform:'Getgems',contract:b,url:'https://evil.test/'}).url,`https://getgems.io/nft/${encodeURIComponent(b)}`);
+ assert.equal(positionLink({platform:'Fragment',label:'@validname',contract:b}).url,'https://fragment.com/username/validname');
+ assert.equal(positionLink({platform:'Fragment',label:'@evil/../../',contract:b}).url,'https://fragment.com/');
+});
+test('known flag numbers are resolved to Telegram IDs; unknown services stay undecorated',()=>{
+ const flags=flagsFromSet({name:'TONecoFlags',sticker_type:'custom_emoji',stickers:Array.from({length:200},(_,i)=>({custom_emoji_id:String(10000+i+1)}))});
+ assert.equal(flags.getgems,'10007');assert.equal(flags.jvault,'10167');assert.equal(flags.marketapp,undefined);assert.throws(()=>flagsFromSet({name:'other'}));
+});
+
+function harness(){
+ const sqlite=new DatabaseSync(':memory:');sqlite.exec(readFileSync(new URL('./schema.sql',import.meta.url),'utf8'));
+ const DB={prepare(sql){return {bind(...v){return {
+  first:async()=>sqlite.prepare(sql).get(...v)||null,
+  all:async()=>({results:sqlite.prepare(sql).all(...v)}),
+  run:async()=>({meta:{changes:Number(sqlite.prepare(sql).run(...v).changes)}})
+ };}};}};
+ const queue=[],sent=[],sourceUrls=[],events=[];let messageId=10,updateId=1;
+ const env={DB,BOT_TOKEN:'test',UPDATES:{send:async msg=>{events.push('queued');queue.push(msg);}}};
+ const oldFetch=globalThis.fetch;
+ globalThis.fetch=async(url,options)=>{
+  if(String(url).includes('api.telegram.org')){const method=String(url).split('/').at(-1),body=JSON.parse(options.body);sent.push({method,body});events.push(method);return Response.json({ok:true,result:{message_id:messageId++}});}
+  sourceUrls.push(String(url));if(String(url).includes('/blockchain/accounts/'))return Response.json({address:a,status:'active',balance:'0'});
+  if(String(url).includes('/nfts?'))return Response.json({nft_items:[]});throw Error('Unexpected source');
+ };
+ const deliver=async body=>worker.queue({messages:[{body,ack(){},retry(){assert.fail('unexpected retry');}}]},env);
+ return {sqlite,env,queue,sent,sourceUrls,events,deliver,text:async text=>deliver({update_id:updateId++,message:{chat:{id:1,type:'private'},text}}),callback:async(data,id)=>{const n=id??updateId++;updateId=Math.max(updateId,n+1);return deliver({update_id:n,callback_query:{id:'cb',data,message:{message_id:20,chat:{id:1,type:'private'}}}});},session:()=>{const p=sqlite.prepare('SELECT session FROM chat_preferences WHERE chat_id=1').get();return p?.session?JSON.parse(p.session):null;},close(){globalThis.fetch=oldFetch;sqlite.close();}};
+}
+test('end-to-end onboarding, validation, empty selection, toggle replay, start replay and NEW final report',async()=>{
+ const h=harness();try{
+  await h.text('/start');assert.equal(h.sourceUrls.length,0);assert.match(h.sent.at(-1).body.text,/Choose language/);
+  await h.callback('lang:en');assert.equal(h.sent.at(-1).body.text,'Send a wallet address or a .ton domain.');
+  await h.text(a);assert.equal(h.sourceUrls.length,1);let s=h.session();assert.deepEqual(s.services,[]);assert.equal(h.queue.length,0);
+  await h.callback(`go:${s.id}`);assert.equal(h.queue.length,0);assert.match(h.sent.at(-1).body.text,/at least one/);
+  await h.callback(`pick:${s.id}:marketapp`,50);await h.callback(`pick:${s.id}:marketapp`,50);assert.deepEqual(h.session().services,['marketapp']);
+  await h.callback(`go:${s.id}`,51);await h.callback(`go:${s.id}`,51);assert.equal(h.queue.length,2);assert.equal(h.sqlite.prepare('SELECT COUNT(*) AS n FROM scan_jobs').get().n,1);
+  while(h.queue.length)await h.deliver(h.queue.shift());
+  const final=h.sent.find(x=>x.method==='sendRichMessage');assert.ok(final);assert.match(final.body.rich_message.html,/Search completed/);assert.ok(h.sent.some(x=>x.method==='editMessageText'&&x.body.text==='Search completed'));
+  assert.equal(h.sent.filter(x=>x.method==='sendRichMessage').length,1);assert.ok(h.sent.every(x=>!JSON.stringify(x.body).includes('cancel:')));
+ }finally{h.close();}
+});
+test('stale project selector cannot change a newer wallet session; all and clear work across pages',async()=>{
+ const h=harness();try{await h.callback('lang:ru');await h.text(a);const old=h.session().id;await h.text(a);const s=h.session();await h.callback(`pick:${old}:getgems`);assert.deepEqual(h.session().services,[]);await h.callback(`all:${s.id}`);assert.deepEqual(h.session().services,SERVICE_IDS);await h.callback(`page:${s.id}:2`);assert.equal(h.session().page,2);await h.callback(`none:${s.id}`);assert.deepEqual(h.session().services,[]);}finally{h.close();}
+});

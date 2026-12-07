@@ -7,3 +7,6 @@ CREATE TABLE IF NOT EXISTS raffles_index (owner TEXT NOT NULL, token TEXT NOT NU
 CREATE TABLE IF NOT EXISTS raffles_index_meta (id INTEGER PRIMARY KEY, generation INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS market_index (owner TEXT NOT NULL, nft TEXT NOT NULL, generation INTEGER NOT NULL, PRIMARY KEY(owner,nft,generation));
 CREATE TABLE IF NOT EXISTS market_index_meta (id INTEGER PRIMARY KEY, generation INTEGER NOT NULL, complete INTEGER NOT NULL);
+
+
+CREATE TABLE IF NOT EXISTS chat_preferences (chat_id INTEGER PRIMARY KEY, language TEXT NOT NULL DEFAULT 'ru', session TEXT);

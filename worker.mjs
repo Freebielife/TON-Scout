@@ -1,6 +1,8 @@
+import {language,tr,button,languageMenu,promptMenu,selectionView,validateWallet,progress,reportView,groupView,esc} from './ui.mjs';
+import {SERVICE_IDS} from './services.mjs';
 // Cloudflare Free MVP. Independent from the Node long-polling entry point.
 import { resolve, nftPositions, defiPositions } from './scout.mjs';
-import { newJob, advanceBatch, readJVault, finishEarly, progressText, MAX_SCAN_MS, CACHE_TTL_MS, ACTIVE_SCAN_MODE } from './scan-stages.mjs';
+import { newJob, advanceBatch, readJVault, finishEarly, MAX_SCAN_MS, CACHE_TTL_MS } from './scan-stages.mjs';
 import { readDeposit } from './dex-extra.mjs';
 import { readLegacy, readRafflesLock } from './vesting-extra.mjs';
 import { inspectFragment } from './fragment.mjs';
@@ -8,10 +10,6 @@ import { inspectPayout } from './liquid-staking.mjs';
 import { inspectCoffin } from './lending.mjs';
 
 const TON = 'https://tonapi.io/v2';
-const esc = x => String(x ?? '').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
-const btn = (text, callback_data, style) => ({text,callback_data,...(style?{style}:{})});
-const menu = [[btn('🔎 Найти активы','scan','primary')],[btn('👛 Кошельки','wallets'),btn('📜 Отчёт','report')],[btn('ℹ️ Покрытие','coverage')]];
-const resultMenu = [[btn('Подробнее','p:0','primary')],[btn('Сохранить адрес','save','success'),btn('Повторить','again')],[btn('Покрытие','coverage'),btn('Меню','home')]];
 const jsonResponse = (body,status=200) => Response.json(body,{status});
 const pending = ['JVault v2/legacy','STON.fi LP/farms','DeDust LP/deposits','Ton Raffles','Fragment auctions','WebDOM direct'];
 
@@ -38,52 +36,133 @@ export async function freeScan(input,get,onProgress=async()=>{}) {
   return {wallet,positions,coverage,checkedAt:new Date().toISOString()};
 }
 
-function api(env) {
+export function api(env) {
   return async(method,body)=>{
     const r=await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/${method}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(15000)});
-    if(!r.ok)throw Error(`Telegram ${method}: HTTP ${r.status}`);
-    const d=await r.json();if(!d.ok)throw Error(`Telegram ${method}: API error`);return d.result;
+    let d;try{d=await r.json();}catch{throw Error(`Telegram ${method}: HTTP ${r.status}`);}
+    if(!r.ok||!d.ok)throw Object.assign(Error(`Telegram ${method}: HTTP ${r.status}`),{status:r.status,telegramCode:d.error_code,notModified:/message is not modified/i.test(d.description||'')});
+    return d.result;
   };
 }
+const unsupported=e=>e.status===400||e.status===404;
+const withoutIcons=rows=>rows.map(row=>row.map(({icon_custom_emoji_id,...b})=>b.disabled?{text:b.text,callback_data:'noop'}:b));
+async function sendText(tg,chat,text,rows=[],messageId){
+ const body={chat_id:chat,text,parse_mode:'HTML',link_preview_options:{is_disabled:true},reply_markup:{inline_keyboard:rows},...(messageId?{message_id:messageId}:{})};
+ const method=messageId?'editMessageText':'sendMessage';
+ try{return await tg(method,body);}catch(e){if(e.notModified)return;if(!unsupported(e))throw e;if(rows.some(r=>r.some(b=>b.icon_custom_emoji_id||b.disabled)))return tg(method,{...body,reply_markup:{inline_keyboard:withoutIcons(rows)}});throw e;}
+}
+export async function sendReport(tg,chat,r,lang=r.language||'ru'){
+ const v=reportView(r,lang);
+ const payload={chat_id:chat,rich_message:{html:v.html,skip_entity_detection:true},reply_markup:{inline_keyboard:v.rows}};
+ try{return await tg('sendRichMessage',payload);}catch(e){
+  if(!unsupported(e))throw e;
+  // Retry only a rejected request, never a timeout or server error that may have sent it.
+  if(v.html.includes('<tg-emoji'))try{return await tg('sendRichMessage',{...payload,rich_message:{...payload.rich_message,html:v.html.replace(/<tg-emoji[^>]*>.*?<\/tg-emoji> /g,'')}});}catch(second){if(!unsupported(second))throw second;}
+  return sendText(tg,chat,v.text,v.fallbackRows);
+ }
+}
 function source(env){let next=0;return async(url,body)=>{const delay=next-Date.now();if(delay>0)await new Promise(r=>setTimeout(r,delay));next=Date.now()+1100;const headers={Accept:'application/json'};if(env.TONAPI_KEY&&new URL(url).origin==='https://tonapi.io')headers.Authorization=`Bearer ${env.TONAPI_KEY}`;if(body)headers['Content-Type']='application/json';const r=await fetch(url,{headers,...(body?{method:'POST',body:JSON.stringify(body)}:{}),signal:AbortSignal.timeout(12000)});if(!r.ok)throw Error(`Source HTTP ${r.status}`);return r.json();};}
-function summary(r){const count=new Map();let debt=0,rented=0;for(const p of r.positions){if(p.status==='debt'){debt++;continue;}if(p.status==='rental_access'){rented++;continue;}count.set(p.platform,(count.get(p.platform)||0)+1);}const errors=r.coverage.filter(c=>c.status==='error').map(c=>esc(c.name));const lpChecks=['STON.fi','DeDust'].map(name=>{const c=r.coverage.find(x=>x.name===name+' LP');return c?.status==='partial'&&c.note?.startsWith('Проверено')&&!count.has(name)?`• ${name} LP — не обнаружены в проверенных балансах`:null;}).filter(Boolean);return `<b>🔎 TON Scout · Beta 0.11</b>\n${r.mode==='lending-1'?'🧪 Только Coffin.Meme, GiftCredit и Affluent; остальные сервисы не проверялись.\n':r.mode==='liquid-staking-2'?'🧪 Только KTON, Whales Liquid и MyTonWallet Staked; остальные сервисы не проверялись.\n':r.mode==='liquid-staking'?'🧪 Только Tonstakers, Bemo и Hipo; остальные сервисы не проверялись.\n':r.mode==='marketplaces'?'🧪 Только MarketApp и Fragment; остальные сервисы не проверялись.\n':''}<code>${esc(r.wallet)}</code>\n${r.stopReason?'⚠️ Частичный отчёт: '+esc(r.stopReason)+'\n':''}\nПозиций: <b>${r.positions.length-debt-rented}</b>${(r.mode==='marketplaces'||r.mode==='liquid-staking'||r.mode==='liquid-staking-2')?'':'\nДолговых позиций: '+debt}${rented?'\nАрендовано (не собственные активы): '+rented:''}\n\n${[...count].map(([k,v])=>`• ${esc(k)} — ${v}`).concat(lpChecks).join('\n')}${errors.length?'\n⚠️ Ошибки источников: '+errors.join(', '):''}\n\n<i>Не полный аудит. Отсутствие результатов не означает отсутствие активов.</i>`;}
-function detail(r,page){const pages=Math.max(1,Math.ceil(r.positions.length/5));page=Math.max(0,Math.min(page,pages-1));const rows=r.positions.slice(page*5,page*5+5);return {text:`<b>Позиции ${page+1}/${pages}</b>\n\n${rows.map(p=>`<b>${esc(String(p.platform).slice(0,80))} · ${esc(String(p.label).slice(0,80))}</b>\n${p.status==='debt'?'⚠️ Долг ':''}${esc(p.amount||'')}${p.note?'\n'+esc(p.note.slice(0,180)):''}\n<a href="https://tonviewer.com/${encodeURIComponent(p.contract)}">Контракт</a>`).join('\n\n')||'Нет результатов в проверенных источниках.'}`,buttons:[[btn('◀',`p:${Math.max(0,page-1)}`),btn('▶',`p:${Math.min(pages-1,page+1)}`)],[btn('Назад','report')]]};}
 async function handle(update,env){
-  const q=update.callback_query,m=q?.message||update.message;if(!m||m.chat?.type!=='private')return;
-  const chat=m.chat.id,tg=api(env),db=env.DB;
-  const send=(text,rows=menu)=>tg('sendMessage',{chat_id:chat,text,parse_mode:'HTML',link_preview_options:{is_disabled:true},reply_markup:{inline_keyboard:rows}});
-  const edit=(text,rows)=>tg('editMessageText',{chat_id:chat,message_id:m.message_id,text,parse_mode:'HTML',link_preview_options:{is_disabled:true},reply_markup:{inline_keyboard:rows}});
-  const home=()=>send('<b>💎 TON Scout · Beta</b>\nFind what you forgot.\n\n'+(ACTIVE_SCAN_MODE==='lending-1'?'🧪 Режим тестирования: Coffin.Meme, GiftCredit и Affluent.\n\n':ACTIVE_SCAN_MODE==='liquid-staking-2'?'🧪 Режим тестирования: KTON, Whales Liquid и MyTonWallet Staked.\n\n':ACTIVE_SCAN_MODE==='liquid-staking'?'🧪 Режим тестирования: Tonstakers, Bemo и Hipo.\n\n':ACTIVE_SCAN_MODE==='marketplaces'?'🧪 Режим тестирования: MarketApp и Fragment.\n\n':'')+'Отправьте .ton домен или адрес TON. Не нужны seed-фразы и подписи.');
-  const report=async()=>{const row=await db.prepare('SELECT report FROM reports WHERE chat_id=?').bind(chat).first();return row?JSON.parse(row.report):null;};
-  const wallets=async()=>{const {results}=await db.prepare('SELECT wallet FROM wallets WHERE chat_id=? ORDER BY wallet LIMIT 10').bind(chat).all();return send('Сохранённые адреса:',[...results.map((r,i)=>[btn(`${i+1}. ${r.wallet.slice(0,13)}…`,`w:${i}`)]),[btn('Очистить список','clear','danger'),btn('Меню','home')]]);};
-  let input;
-  if(q){await tg('answerCallbackQuery',{callback_query_id:q.id});const d=q.data||'';if(d.startsWith('cancel:')){const row=await db.prepare('SELECT job_id,state FROM scan_jobs WHERE chat_id=?').bind(chat).first();if(!row||row.job_id!==d.slice(7))return send('Этот поиск уже не активен.');const s=JSON.parse(row.state);if(s.phase==='done')return send('Поиск уже завершён.');finishEarly(s,'отменено пользователем');await db.prepare('UPDATE scan_jobs SET state=? WHERE chat_id=? AND job_id=?').bind(JSON.stringify(s),chat,row.job_id).run();return processStage({chat,jobId:row.job_id,seq:s.seq},env);}if(d==='home')return home();if(d==='scan')return send('Введите адрес или .ton домен.');if(d==='wallets')return wallets();if(d==='clear'){await db.prepare('DELETE FROM wallets WHERE chat_id=?').bind(chat).run();return send('Список очищен.');}
-    if(/^w:\d$/.test(d)){const {results}=await db.prepare('SELECT wallet FROM wallets WHERE chat_id=? ORDER BY wallet LIMIT 10').bind(chat).all();input=results[Number(d.slice(2))]?.wallet;if(!input)return send('Адрес не найден.');}
-    else {const r=await report();if(d==='coverage')return send(r?r.coverage.map(c=>`<b>${esc(c.name)}</b> · ${esc(c.status)}\n${esc(c.note)}`).join('\n\n'):'Beta: NFT через TonAPI, DeFi. Остальные адаптеры готовятся.');if(!r)return send('Нет отчёта.');if(d==='report')return send(summary(r),resultMenu);if(/^p:\d+$/.test(d)){const p=detail(r,Number(d.slice(2)));try{return await edit(p.text,p.buttons);}catch{return;}}if(d==='save'){await db.prepare('INSERT OR IGNORE INTO wallets(chat_id,wallet) SELECT ?,? WHERE (SELECT COUNT(*) FROM wallets WHERE chat_id=?) < 10').bind(chat,r.wallet,chat).run();return send('Адрес сохранён или достигнут лимит 10.');}if(d==='again')input=r.wallet;else return;}
-  }else{const t=m.text?.trim();if(!t)return;if(t==='/start'||t==='/help')return home();if(t==='/scan')return send('Введите адрес или .ton домен.');if(t==='/wallets')return wallets();if(t==='/history'){const r=await report();return r?send(summary(r),resultMenu):send('Нет отчёта.');}if(t.startsWith('/'))return home();input=t;}
-  if(!input||input.length>253)return send('Некорректный адрес.');
-  const jobId=String(update.update_id);
-  // Queue delivery is at-least-once. Resume the same persisted job before applying cooldown.
-  const old=await db.prepare('SELECT job_id,state FROM scan_jobs WHERE chat_id=?').bind(chat).first();
-  if(old){const s=JSON.parse(old.state);if(old.job_id===jobId){if(!s.delivered)await env.UPDATES.send({type:'scan-stage',chat,jobId,seq:s.seq});return;}if(s.phase!=='done'){if(Date.now()-s.startedAt>=MAX_SCAN_MS)return processStage({chat,jobId:old.job_id,seq:s.seq},env);return send(progressText(s),[[btn('Остановить','cancel:'+old.job_id,'danger')]]);}if(!s.delivered)return processStage({chat,jobId:old.job_id,seq:s.seq},env);}
-  const now=Date.now();const gate=await db.prepare('INSERT INTO scan_gate(chat_id,ts) VALUES (?,?) ON CONFLICT(chat_id) DO UPDATE SET ts=excluded.ts WHERE scan_gate.ts < ?').bind(chat,now,now-60000).run();
-  if(!gate.meta.changes)return send('Повторите поиск через минуту.');
-  const state={...newJob(input,ACTIVE_SCAN_MODE),startedAt:now,updatedAt:now};
-  // Persist and enqueue first. A progress message must never advertise a nonexistent job.
+ const q=update.callback_query,m=q?.message||update.message;if(!m||m.chat?.type!=='private')return;
+ const chat=m.chat.id,tg=api(env),db=env.DB;
+ if(q)try{await tg('answerCallbackQuery',{callback_query_id:q.id});}catch{};
+ const pref=await db.prepare('SELECT language,session FROM chat_preferences WHERE chat_id=?').bind(chat).first();
+ let lang=language(pref?.language),session=pref?.session?JSON.parse(pref.session):null;
+ const send=(text,rows=[])=>sendText(tg,chat,text,rows);
+ const savePrefs=()=>db.prepare('INSERT INTO chat_preferences(chat_id,language,session) VALUES (?,?,?) ON CONFLICT(chat_id) DO UPDATE SET language=excluded.language,session=excluded.session').bind(chat,lang,session?JSON.stringify(session):null).run();
+ const prompt=()=>send(tr(lang,'address'),promptMenu(lang));
+ const chooseLanguage=()=>send('Выберите язык / Choose language',languageMenu);
+ const readReport=async()=>{const row=await db.prepare('SELECT report FROM reports WHERE chat_id=?').bind(chat).first();if(!row)return null;const r=JSON.parse(row.report);r.id||='latest';return r;};
+ const showSelection=async(edit=false)=>{const v=selectionView(session,lang);return sendText(tg,chat,v.text,v.rows,edit?m.message_id:undefined);};
+ const readJob=()=>db.prepare('SELECT job_id,state FROM scan_jobs WHERE chat_id=?').bind(chat).first();
+ const resume=async row=>{if(!row)return false;const s=JSON.parse(row.state);if(s.phase==='done'&&s.delivered)return false;if(s.phase==='done'||Date.now()-s.startedAt>=MAX_SCAN_MS)await processStage({chat,jobId:row.job_id,seq:s.seq},env);else await send(progress(s));return true;};
+ const data=q?.data||'',text=m.text?.trim()||'';
+ if(data==='language'||text==='/language')return chooseLanguage();
+ if(/^lang:(ru|en)$/.test(data)){lang=data.slice(5);session=null;await savePrefs();return prompt();}
+ if(!pref)return chooseLanguage();
+ if(data==='noop')return;
+ if(data.startsWith('cancel:'))return send(tr(lang,'wait'));
+ if(data==='scan'||data==='home'||/^\/(start|help|scan)(?:@\w+)?(?: |$)/.test(text)){if(await resume(await readJob()))return;session=null;await savePrefs();return prompt();}
+ if(data==='wallets'||text==='/wallets'){
+  const {results}=await db.prepare('SELECT wallet FROM wallets WHERE chat_id=? ORDER BY wallet LIMIT 10').bind(chat).all();
+  return send(tr(lang,results.length?'wallets':'emptyWallets'),[...results.map((r,i)=>[button(`${i+1}. ${r.wallet.slice(0,12)}…`,`w:${i}`)]),[button(tr(lang,'new'),'scan')]]);
+ }
+ if(data.startsWith('report')||data.startsWith('coverage')||data.startsWith('group:')||data.startsWith('change:')||data==='again'||data==='save'||text==='/history'){
+  const r=await readReport();if(!r)return send(tr(lang,'noReport'));
+  const parts=data.split(':');if(parts[1]&&parts[1]!==r.id&&parts[1]!=='latest')return send(tr(lang,'stale'));
+  if(data.startsWith('coverage')){
+   const items=r.coverage||[],pages=Math.max(1,Math.ceil(items.length/6)),page=Math.max(0,Math.min(pages-1,Number(parts[2])||0));
+   const rows=pages>1?[[button('‹',`coverage:${r.id}:${Math.max(0,page-1)}`),button('›',`coverage:${r.id}:${Math.min(pages-1,page+1)}`)]]:[];
+   rows.push([button(tr(lang,'prev'),`report:${r.id}`)]);
+   return send(`<b>${tr(lang,'details')} · ${page+1}/${pages}</b>\n\n`+items.slice(page*6,page*6+6).map(c=>`<b>${esc(String(c.name).slice(0,80))}</b> · ${tr(lang,'source_'+c.status)}${lang==='ru'?'\n'+esc(String(c.note||'').slice(0,350)):''}`).join('\n\n'),rows);
+  }
+  if(data.startsWith('group:')){const v=groupView(r,parts[2],Number(parts[3])||0,lang);return v?send(v.text,v.rows):send(tr(lang,'stale'));}
+  if(data.startsWith('change:')||data==='again'){
+   if(await resume(await readJob()))return;
+   try{await validateWallet(r.wallet,source(env));}catch(e){return send(tr(lang,e.code||'network'));}
+   session={id:String(update.update_id),wallet:r.wallet,input:r.wallet,services:[],page:0,validatedAt:Date.now(),lastUpdate:update.update_id};await savePrefs();return showSelection();
+  }
+  if(data==='save'){await db.prepare('INSERT OR IGNORE INTO wallets(chat_id,wallet) SELECT ?,? WHERE (SELECT COUNT(*) FROM wallets WHERE chat_id=?) < 10').bind(chat,r.wallet,chat).run();return send(tr(lang,'saved'));}
+  return sendReport(tg,chat,r,lang);
+ }
+ if(/^(pick|all|none|page|go):/.test(data)){
+  const [action,token,value]=data.split(':'),old=await readJob();
+  // Redelivering a start callback resumes the same job, without charging cooldown twice.
+  if(action==='go'&&old?.job_id===String(update.update_id)){const s=JSON.parse(old.state);if(!s.delivered)await env.UPDATES.send({type:'scan-stage',chat,jobId:old.job_id,seq:s.seq});return;}
+  if(!session||token!==session.id)return send(tr(lang,'stale'));
+  if(session.startedJob)return send(tr(lang,'stale'));
+  if(action!=='go'){
+   if((session.lastUpdate||0)<update.update_id){
+    if(action==='pick'&&SERVICE_IDS.includes(value))session.services=session.services.includes(value)?session.services.filter(id=>id!==value):[...session.services,value];
+    if(action==='all')session.services=[...SERVICE_IDS];if(action==='none')session.services=[];if(action==='page')session.page=Math.max(0,Math.min(Math.ceil(SERVICE_IDS.length/6)-1,Number(value)||0));
+    session.lastUpdate=update.update_id;await savePrefs();
+   }
+   return showSelection(true);
+  }
+  if(!session.services.length)return send(tr(lang,'empty'));
+  if(await resume(old))return;
+  if(Date.now()-session.validatedAt>900000){try{await validateWallet(session.wallet,source(env));session.validatedAt=Date.now();}catch(e){return send(tr(lang,e.code||'network'));}}
+  const now=Date.now(),gate=await db.prepare('INSERT INTO scan_gate(chat_id,ts) VALUES (?,?) ON CONFLICT(chat_id) DO UPDATE SET ts=excluded.ts WHERE scan_gate.ts < ?').bind(chat,now,now-60000).run();
+  if(!gate.meta.changes)return send(tr(lang,'cooldown'));
+  const jobId=String(update.update_id),state={...newJob(session.wallet,'custom',session.services),wallet:session.wallet,phase:'nft',language:lang,startedAt:now,updatedAt:now};
   try{await db.prepare('INSERT INTO scan_jobs(chat_id,job_id,state) VALUES (?,?,?) ON CONFLICT(chat_id) DO UPDATE SET job_id=excluded.job_id,state=excluded.state').bind(chat,jobId,JSON.stringify(state)).run();}
   catch(e){try{await db.prepare('DELETE FROM scan_gate WHERE chat_id=? AND ts=?').bind(chat,now).run();}catch{}throw e;}
+  // Persist/enqueue before progress; starting a scan never depends on a Telegram edit.
   await env.UPDATES.send({type:'scan-stage',chat,jobId,seq:0});
-  try{const progress=await send(progressText(state),[[btn('Остановить','cancel:'+jobId,'danger')]]);if(progress?.message_id){state.progressId=progress.message_id;state.progressAt=Date.now();await db.prepare('UPDATE scan_jobs SET state=? WHERE chat_id=? AND job_id=?').bind(JSON.stringify(state),chat,jobId).run();}}catch{console.warn('TON Scout: progress delivery failed; persisted job remains queued');}
+  session.startedJob=jobId;await savePrefs();
+  try{const sent=await send(progress(state));if(sent?.message_id){state.progressId=sent.message_id;state.progressAt=Date.now();await db.prepare('UPDATE scan_jobs SET state=? WHERE chat_id=? AND job_id=?').bind(JSON.stringify(state),chat,jobId).run();}}catch{console.warn('TON Scout: progress unavailable; job remains queued');}
+  try{await tg('editMessageReplyMarkup',{chat_id:chat,message_id:m.message_id,reply_markup:{inline_keyboard:[]}});}catch{}
+  return;
+ }
+ if(q&&!/^w:\d$/.test(data))return;
+ if(!q&&text.startsWith('/'))return prompt();
+ if(await resume(await readJob()))return;
+ let input=text;
+ if(q){const {results}=await db.prepare('SELECT wallet FROM wallets WHERE chat_id=? ORDER BY wallet LIMIT 10').bind(chat).all();input=results[Number(data.slice(2))]?.wallet;}
+ if(!input)return prompt();
+ if((session?.lastUpdate||0)>=update.update_id)return;
+ let checked;
+ try{checked=session?.input===input&&Date.now()-session.validatedAt<300000?{wallet:session.wallet}:await validateWallet(input,source(env));}catch(e){return send(tr(lang,e.code||'network'),promptMenu(lang));}
+ session={id:String(update.update_id),wallet:checked.wallet,input,services:[],page:0,validatedAt:Date.now(),lastUpdate:update.update_id};
+ await savePrefs();return showSelection();
 }
 
 async function processStage(msg,env){
   const {chat,jobId,seq}=msg,db=env.DB,tg=api(env);const row=await db.prepare('SELECT job_id,state FROM scan_jobs WHERE chat_id=?').bind(chat).first();if(!row||row.job_id!==jobId)return;const s=JSON.parse(row.state);
   if(s.seq!==seq)return;
   if(s.phase==='done'){if(s.delivered)return;}
-  else {if(Date.now()-s.startedAt>=MAX_SCAN_MS)finishEarly(s,'достигнут лимит 5 минут');else try{const get=source(env);await advanceBatch(s,{get,jvaultPool:(p,w)=>readJVault(p,w,env),depositPool:(p,w)=>readDeposit(p,w,env),legacyReader:(p,w)=>readLegacy(p,w,env),rafflesReader:(p,w)=>readRafflesLock(p,w,env),fragmentReader:(p,w)=>inspectFragment(p,w,get),payoutReader:(p,w)=>inspectPayout(p,w,get),coffinReader:w=>inspectCoffin(w,get),rafflesTokens:async owner=>{const m=await db.prepare('SELECT generation, (SELECT updated_at FROM source_cache WHERE name=\'raffles-index-freshness\') AS refreshed_at FROM raffles_index_meta WHERE id=1').first();if(!m)throw Error('Missing index');const {results}=await db.prepare('SELECT token FROM raffles_index WHERE owner=? AND generation=? ORDER BY token').bind(owner,m.generation).all();return {tokens:results.map(r=>r.token),age:Date.now()-(m.refreshed_at??m.generation)};},getAccounts:async account_ids=>{const r=await get(`${TON}/accounts/_bulk`,{account_ids});if(!Array.isArray(r.accounts))throw Error('Invalid account response');return r.accounts;},getDirectory:async()=>{const c=await db.prepare('SELECT data FROM source_cache WHERE name=? AND updated_at>?').bind('jvault-v2',Date.now()-CACHE_TTL_MS).first();return c?JSON.parse(c.data):null;},saveDirectory:async data=>db.prepare('INSERT INTO source_cache(name,data,updated_at) VALUES (?,?,?) ON CONFLICT(name) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at').bind('jvault-v2',JSON.stringify(data),Date.now()).run()});}catch(e){s.phase='done';s.coverage.push({name:'Адрес',status:'error',note:/^Source HTTP \d{3}$/.test(e.message)?e.message:'Не удалось определить адрес.'});s.checkedAt=new Date().toISOString();s.seq++;}s.updatedAt=Date.now();if(s.progressId&&s.phase!=='done'&&Date.now()-(s.progressAt||0)>=15000){try{await tg('editMessageText',{chat_id:chat,message_id:s.progressId,text:progressText(s),reply_markup:{inline_keyboard:[[btn('Остановить','cancel:'+jobId,'danger')]]}});s.progressAt=Date.now();}catch{}}await db.prepare('UPDATE scan_jobs SET state=? WHERE chat_id=? AND job_id=?').bind(JSON.stringify(s),chat,jobId).run();}
+  else {if(Date.now()-s.startedAt>=MAX_SCAN_MS)finishEarly(s,tr(s.language,'timeout'));else try{const get=source(env);await advanceBatch(s,{get,jvaultPool:(p,w)=>readJVault(p,w,env),depositPool:(p,w)=>readDeposit(p,w,env),legacyReader:(p,w)=>readLegacy(p,w,env),rafflesReader:(p,w)=>readRafflesLock(p,w,env),fragmentReader:(p,w)=>inspectFragment(p,w,get),payoutReader:(p,w)=>inspectPayout(p,w,get),coffinReader:w=>inspectCoffin(w,get),rafflesTokens:async owner=>{const m=await db.prepare('SELECT generation, (SELECT updated_at FROM source_cache WHERE name=\'raffles-index-freshness\') AS refreshed_at FROM raffles_index_meta WHERE id=1').first();if(!m)throw Error('Missing index');const {results}=await db.prepare('SELECT token FROM raffles_index WHERE owner=? AND generation=? ORDER BY token').bind(owner,m.generation).all();return {tokens:results.map(r=>r.token),age:Date.now()-(m.refreshed_at??m.generation)};},getAccounts:async account_ids=>{const r=await get(`${TON}/accounts/_bulk`,{account_ids});if(!Array.isArray(r.accounts))throw Error('Invalid account response');return r.accounts;},getDirectory:async()=>{const c=await db.prepare('SELECT data FROM source_cache WHERE name=? AND updated_at>?').bind('jvault-v2',Date.now()-CACHE_TTL_MS).first();return c?JSON.parse(c.data):null;},saveDirectory:async data=>db.prepare('INSERT INTO source_cache(name,data,updated_at) VALUES (?,?,?) ON CONFLICT(name) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at').bind('jvault-v2',JSON.stringify(data),Date.now()).run()});}catch(e){s.phase='done';s.coverage.push({name:'Адрес',status:'error',note:/^Source HTTP \d{3}$/.test(e.message)?e.message:'Не удалось определить адрес.'});s.checkedAt=new Date().toISOString();s.seq++;}s.updatedAt=Date.now();if(s.progressId&&s.phase!=='done'&&Date.now()-(s.progressAt||0)>=15000){try{await tg('editMessageText',{chat_id:chat,message_id:s.progressId,text:progress(s),reply_markup:{inline_keyboard:[]}});s.progressAt=Date.now();}catch{}}await db.prepare('UPDATE scan_jobs SET state=? WHERE chat_id=? AND job_id=?').bind(JSON.stringify(s),chat,jobId).run();}
   if(s.phase!=='done'){await env.UPDATES.send({type:'scan-stage',chat,jobId,seq:s.seq},{delaySeconds:2});return;}
-  const r={mode:s.mode||'full',wallet:s.wallet,positions:s.positions,coverage:s.coverage,checkedAt:s.checkedAt,stopReason:s.stopReason};if(s.wallet)await db.prepare('INSERT INTO reports(chat_id,report) VALUES (?,?) ON CONFLICT(chat_id) DO UPDATE SET report=excluded.report').bind(chat,JSON.stringify(r)).run();
-  const payload={chat_id:chat,text:s.wallet?summary(r):'Не удалось определить адрес. Проверьте ввод и попробуйте снова.',parse_mode:'HTML',link_preview_options:{is_disabled:true},reply_markup:{inline_keyboard:s.wallet?resultMenu:menu}};if(s.progressId){try{await tg('editMessageText',{...payload,message_id:s.progressId});}catch{await tg('sendMessage',payload);}}else await tg('sendMessage',payload);s.delivered=true;await db.prepare('UPDATE scan_jobs SET state=? WHERE chat_id=? AND job_id=?').bind(JSON.stringify(s),chat,jobId).run();
+  const r={id:jobId,mode:s.mode||'full',services:s.services,language:s.language||'ru',wallet:s.wallet,positions:s.positions,coverage:s.coverage,checkedAt:s.checkedAt,stopReason:s.stopReason};
+  if(s.wallet&&!s.reportSaved){await db.prepare('INSERT INTO reports(chat_id,report) VALUES (?,?) ON CONFLICT(chat_id) DO UPDATE SET report=excluded.report').bind(chat,JSON.stringify(r)).run();s.reportSaved=true;}
+  if(!s.finalMessageId){
+    const sent=s.wallet?await sendReport(tg,chat,r):await sendText(tg,chat,tr(s.language,'failed'),promptMenu(s.language));
+    s.finalMessageId=sent?.message_id||true;
+    await db.prepare('UPDATE scan_jobs SET state=? WHERE chat_id=? AND job_id=?').bind(JSON.stringify(s),chat,jobId).run();
+  }
+  // A result is always a NEW message; the old progress is merely marked finished.
+  if(s.progressId)try{await sendText(tg,chat,tr(s.language,s.stopReason||s.coverage.some(c=>c.status==='error')?'partial':'complete'),[],s.progressId);}catch{}
+  s.delivered=true;await db.prepare('UPDATE scan_jobs SET state=? WHERE chat_id=? AND job_id=?').bind(JSON.stringify(s),chat,jobId).run();
 }
 
 export default {
@@ -93,3 +172,4 @@ export default {
     let u;try{u=await request.json();}catch{return jsonResponse({error:'invalid JSON'},400);}if(!Number.isSafeInteger(u.update_id))return jsonResponse({error:'invalid update'},400);await env.UPDATES.send(u);return jsonResponse({ok:true});},
   async queue(batch,env){for(const msg of batch.messages){try{if(msg.body.type==='scan-stage')await processStage(msg.body,env);else await handle(msg.body,env);msg.ack();}catch(e){console.error('TON Scout queue failure',msg.body?.type==='scan-stage'?'scan-stage':'telegram-update',e?.name||'Error',String(e?.message||'').replace(/bot[0-9]+:[\w-]+/g,'[redacted]').slice(0,200));msg.retry();}}}
 };
+
