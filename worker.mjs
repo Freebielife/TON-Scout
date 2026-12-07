@@ -62,14 +62,18 @@ async function handle(update,env){
     else {const r=await report();if(d==='coverage')return send(r?r.coverage.map(c=>`<b>${esc(c.name)}</b> · ${esc(c.status)}\n${esc(c.note)}`).join('\n\n'):'Beta: NFT через TonAPI, DeFi. Остальные адаптеры готовятся.');if(!r)return send('Нет отчёта.');if(d==='report')return send(summary(r),resultMenu);if(/^p:\d+$/.test(d)){const p=detail(r,Number(d.slice(2)));try{return await edit(p.text,p.buttons);}catch{return;}}if(d==='save'){await db.prepare('INSERT OR IGNORE INTO wallets(chat_id,wallet) SELECT ?,? WHERE (SELECT COUNT(*) FROM wallets WHERE chat_id=?) < 10').bind(chat,r.wallet,chat).run();return send('Адрес сохранён или достигнут лимит 10.');}if(d==='again')input=r.wallet;else return;}
   }else{const t=m.text?.trim();if(!t)return;if(t==='/start'||t==='/help')return home();if(t==='/scan')return send('Введите адрес или .ton домен.');if(t==='/wallets')return wallets();if(t==='/history'){const r=await report();return r?send(summary(r),resultMenu):send('Нет отчёта.');}if(t.startsWith('/'))return home();input=t;}
   if(!input||input.length>253)return send('Некорректный адрес.');
-  // Atomic per-chat cooldown; duplicate/repeated scans do not consume API quota.
+  const jobId=String(update.update_id);
+  // Queue delivery is at-least-once. Resume the same persisted job before applying cooldown.
+  const old=await db.prepare('SELECT job_id,state FROM scan_jobs WHERE chat_id=?').bind(chat).first();
+  if(old){const s=JSON.parse(old.state);if(old.job_id===jobId){if(!s.delivered)await env.UPDATES.send({type:'scan-stage',chat,jobId,seq:s.seq});return;}if(s.phase!=='done'){if(Date.now()-s.startedAt>=MAX_SCAN_MS)return processStage({chat,jobId:old.job_id,seq:s.seq},env);return send(progressText(s),[[btn('Остановить','cancel:'+old.job_id,'danger')]]);}if(!s.delivered)return processStage({chat,jobId:old.job_id,seq:s.seq},env);}
   const now=Date.now();const gate=await db.prepare('INSERT INTO scan_gate(chat_id,ts) VALUES (?,?) ON CONFLICT(chat_id) DO UPDATE SET ts=excluded.ts WHERE scan_gate.ts < ?').bind(chat,now,now-60000).run();
   if(!gate.meta.changes)return send('Повторите поиск через минуту.');
-  const old=await db.prepare('SELECT job_id,state FROM scan_jobs WHERE chat_id=?').bind(chat).first();if(old){const s=JSON.parse(old.state);if(s.phase!=='done'){if(Date.now()-s.startedAt>=MAX_SCAN_MS)return processStage({chat,jobId:old.job_id,seq:s.seq},env);return send(progressText(s),[[btn('Остановить','cancel:'+old.job_id,'danger')]]);}if(!s.delivered)return processStage({chat,jobId:old.job_id,seq:s.seq},env);}
-  const jobId=String(update.update_id);const state={...newJob(input,ACTIVE_SCAN_MODE),startedAt:Date.now(),updatedAt:Date.now()};
-  const progress=await send(progressText(state),[[btn('Остановить','cancel:'+jobId,'danger')]]);state.progressId=progress.message_id;state.progressAt=Date.now();
-  await db.prepare('INSERT INTO scan_jobs(chat_id,job_id,state) VALUES (?,?,?) ON CONFLICT(chat_id) DO UPDATE SET job_id=excluded.job_id,state=excluded.state').bind(chat,jobId,JSON.stringify(state)).run();
+  const state={...newJob(input,ACTIVE_SCAN_MODE),startedAt:now,updatedAt:now};
+  // Persist and enqueue first. A progress message must never advertise a nonexistent job.
+  try{await db.prepare('INSERT INTO scan_jobs(chat_id,job_id,state) VALUES (?,?,?) ON CONFLICT(chat_id) DO UPDATE SET job_id=excluded.job_id,state=excluded.state').bind(chat,jobId,JSON.stringify(state)).run();}
+  catch(e){try{await db.prepare('DELETE FROM scan_gate WHERE chat_id=? AND ts=?').bind(chat,now).run();}catch{}throw e;}
   await env.UPDATES.send({type:'scan-stage',chat,jobId,seq:0});
+  try{const progress=await send(progressText(state),[[btn('Остановить','cancel:'+jobId,'danger')]]);if(progress?.message_id){state.progressId=progress.message_id;state.progressAt=Date.now();await db.prepare('UPDATE scan_jobs SET state=? WHERE chat_id=? AND job_id=?').bind(JSON.stringify(state),chat,jobId).run();}}catch{console.warn('TON Scout: progress delivery failed; persisted job remains queued');}
 }
 
 async function processStage(msg,env){
@@ -87,5 +91,5 @@ export default {
   async fetch(request,env){const url=new URL(request.url);if(request.method==='GET'&&url.pathname==='/health')return jsonResponse({service:'ton-scout',mode:'free-beta'});if(request.method!=='POST'||url.pathname!=='/telegram')return jsonResponse({error:'not found'},404);
     if(!env.WEBHOOK_SECRET||request.headers.get('X-Telegram-Bot-Api-Secret-Token')!==env.WEBHOOK_SECRET)return jsonResponse({error:'unauthorized'},401);
     let u;try{u=await request.json();}catch{return jsonResponse({error:'invalid JSON'},400);}if(!Number.isSafeInteger(u.update_id))return jsonResponse({error:'invalid update'},400);await env.UPDATES.send(u);return jsonResponse({ok:true});},
-  async queue(batch,env){for(const msg of batch.messages){try{if(msg.body.type==='scan-stage')await processStage(msg.body,env);else await handle(msg.body,env);msg.ack();}catch{msg.retry();}}}
+  async queue(batch,env){for(const msg of batch.messages){try{if(msg.body.type==='scan-stage')await processStage(msg.body,env);else await handle(msg.body,env);msg.ack();}catch(e){console.error('TON Scout queue failure',msg.body?.type==='scan-stage'?'scan-stage':'telegram-update',e?.name||'Error',String(e?.message||'').replace(/bot[0-9]+:[\w-]+/g,'[redacted]').slice(0,200));msg.retry();}}}
 };
