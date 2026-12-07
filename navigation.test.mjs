@@ -111,3 +111,11 @@ test('language selection reports exhausted D1 quota instead of silently retrying
   await h.callback('lang:en');assert.match(h.sent.at(-1).body.text,/daily Cloudflare database limit/);assert.equal(h.sent.at(-1).body.reply_markup.inline_keyboard[0][1].text,'🇬🇧 English');
  }finally{h.close();}
 });
+
+import {ensureCallbacks} from './configure-telegram.mjs';
+test('webhook repair enables button callbacks without dropping pending updates',async()=>{
+ let payload;const result=await ensureCallbacks(async(method,body)=>{if(method==='getWebhookInfo')return {url:'https://ton-scout.vadikvladun.workers.dev/telegram',allowed_updates:['message'],pending_update_count:2};payload=body;return true;},'test-secret');
+ assert.equal(result.callbackDelivery,'repaired');assert.deepEqual(payload.allowed_updates,['message','callback_query']);assert.equal(payload.drop_pending_updates,false);assert.equal(payload.secret_token,'test-secret');
+ let calls=0;await ensureCallbacks(async()=>{calls++;return {url:'https://ton-scout.vadikvladun.workers.dev/telegram',allowed_updates:[]};},'test-secret');assert.equal(calls,1);
+ await assert.rejects(ensureCallbacks(async()=>({url:'https://unrelated.test/telegram'}),'test-secret'));
+});

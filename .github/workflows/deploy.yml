@@ -47,3 +47,8 @@ jobs:
           if [ -n "$TONAPI_KEY" ]; then printf '%s' "$TONAPI_KEY" | npx wrangler secret put TONAPI_KEY; fi
           if [ -n "$TONCENTER_API_KEY" ]; then printf '%s' "$TONCENTER_API_KEY" | npx wrangler secret put TONCENTER_API_KEY; fi
 
+      - name: Verify Telegram callback delivery
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          WEBHOOK_SECRET: ${{ secrets.WEBHOOK_SECRET }}
+        run: node configure-telegram.mjs
