@@ -25,5 +25,7 @@ jobs:
       - run: npm ci
       - run: node configure-worker.mjs
       - run: npx wrangler d1 execute ton-scout --remote --file=schema.sql
-      - run: node raffles-index.mjs
+      - name: Read current public index
+        run: npx wrangler d1 execute ton-scout --remote --json --command="SELECT generation FROM raffles_index_meta WHERE id=1; SELECT COUNT(*) AS count FROM raffles_index WHERE generation=(SELECT generation FROM raffles_index_meta WHERE id=1); SELECT owner,token FROM raffles_index WHERE generation=(SELECT generation FROM raffles_index_meta WHERE id=1);" > raffles-previous.json
+      - run: node raffles-index.mjs --delta raffles-previous.json
       - run: npx wrangler d1 execute ton-scout --remote --file=raffles-index.generated.sql

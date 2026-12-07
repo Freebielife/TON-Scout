@@ -1,7 +1,8 @@
 import {test} from 'node:test';import assert from 'node:assert/strict';import worker,{freeScan} from './worker.mjs';
 import {newJob,advance,finishEarly,progressText,matchPools,dexPositions} from './scan-stages.mjs';
 import {farmPositions,inspectDeposit} from './dex-extra.mjs';
-import {buildIndex} from './raffles-index.mjs';
+import {buildIndex,buildDelta} from './raffles-index.mjs';
+import {DatabaseSync} from 'node:sqlite';
 import {selectLocks,inspectRaffles,legacyHashes} from './vesting-extra.mjs';
 import {marketIndex,collectMarket} from './marketapp-index.mjs';
 import {marketPosition,decodeMarket} from './marketapp.mjs';
@@ -59,3 +60,4 @@ test('scan is persisted and queued before progress and duplicate resumes instead
  globalThis.fetch=async()=>{assert.ok(row);events.push('progress');return Response.json({ok:true,result:{message_id:5}});};
  try{await worker.queue({messages:[msg]},env);await worker.queue({messages:[msg]},env);assert.deepEqual(events,['persist','queue','progress','queue']);assert.equal(gate,1);assert.equal(acks,2);}finally{globalThis.fetch=oldFetch;}
 });
+test('Raffles delta preserves unchanged rows and applies only additions/removals',()=>{const c='0:'+'c'.repeat(64);const db=new DatabaseSync(':memory:');db.exec('CREATE TABLE raffles_index(owner TEXT,token TEXT,generation INTEGER,PRIMARY KEY(owner,token,generation)); CREATE TABLE raffles_index_meta(id INTEGER PRIMARY KEY,generation INTEGER); CREATE TABLE source_cache(name TEXT PRIMARY KEY,data TEXT,updated_at INTEGER);');db.exec(buildIndex([{token:{address:a},owners:[a,b]}],1).sql);const snap=()=>[{success:true,results:db.prepare('SELECT generation FROM raffles_index_meta WHERE id=1').all()},{success:true,results:db.prepare('SELECT COUNT(*) AS count FROM raffles_index').all()},{success:true,results:db.prepare('SELECT owner,token FROM raffles_index').all()}];const first=buildDelta([{token:{address:a},owners:[a,b]}],snap(),2);assert.equal(first.added,0);assert.equal(first.removed,0);assert.doesNotMatch(first.sql,/INSERT OR IGNORE INTO raffles_index|DELETE FROM raffles_index/);db.exec(first.sql);const second=buildDelta([{token:{address:a},owners:[a,c]}],snap(),3);assert.equal(second.added,1);assert.equal(second.removed,1);db.exec(second.sql);assert.deepEqual(db.prepare('SELECT owner FROM raffles_index ORDER BY owner').all().map(x=>x.owner),[a,c]);assert.equal(db.prepare('SELECT generation FROM raffles_index_meta').get().generation,1);assert.equal(db.prepare('SELECT updated_at FROM source_cache').get().updated_at,3);const broken=snap();broken[1].results[0].count=3;assert.throws(()=>buildDelta([{token:{address:a},owners:[a,c]}],broken,4),/Incomplete/);db.close();});
