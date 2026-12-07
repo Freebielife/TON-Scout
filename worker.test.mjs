@@ -6,6 +6,7 @@ import {selectLocks,inspectRaffles,legacyHashes} from './vesting-extra.mjs';
 import {marketIndex,collectMarket} from './marketapp-index.mjs';
 import {marketPosition,decodeMarket} from './marketapp.mjs';
 import {fragmentPosition,decodeFragment} from './fragment.mjs';
+import {liquidPositions,payoutCandidate,decodePayout} from './liquid-staking.mjs';
 import {nftPositions} from './scout.mjs';
 import {Address,beginCell} from '@ton/core';
 const a='0:'+'a'.repeat(64),b='0:'+'b'.repeat(64);
@@ -40,3 +41,6 @@ test('marketplace test mode skips other sources and reports only target listings
   assert.equal(s.phase,'done');assert.equal(seen.length,1);assert.match(seen[0],/limit=100/);assert.equal(checks,1);assert.deepEqual(s.positions.map(p=>p.platform),['MarketApp','Fragment']);assert.deepEqual(s.coverage.map(p=>p.name),['NFT','MarketApp sales','Fragment auctions']);
 });
 test('cancelled marketplace test does not claim other services were checked',()=>{const s=newJob(a,'marketplaces');finishEarly(s,'test');assert.deepEqual(s.coverage.map(c=>c.name),['NFT','MarketApp sales','Fragment auctions']);});
+test('liquid staking exact masters and positive balance only',()=>{const tokens=['EQC98_qAmNEptUtPc7W6xdHh_ZHrBUFpw5Ft_IzNU20QAJav','EQCSxGZPHqa3TtnODgMan8CEM0jf6HpY-uon_NMeFgjKqkEY','EQDPdq8xjAhytYqfGSX8KcFWIReCufsB9Wdg0pLlYSO_h76w'];const balances=tokens.map(address=>({jetton:{address},balance:'1234567890'}));balances.push({jetton:{address:b,symbol:'tsTON'},balance:'1000'},{jetton:{address:tokens[0]},balance:'0'});const r=liquidPositions(balances);assert.deepEqual(r.map(p=>p.platform),['Tonstakers','Bemo','Hipo']);assert.equal(r[0].amount,'1.23456789');});
+test('liquid staking test skips markets and other DeFi',async()=>{const s=newJob(a,'liquid-staking');const urls=[];const get=async url=>{urls.push(url);if(url.includes('/jettons?'))return {balances:[{jetton:{address:'EQC98_qAmNEptUtPc7W6xdHh_ZHrBUFpw5Ft_IzNU20QAJav'},balance:'1000000000'}]};if(url.includes('/nfts?'))return {nft_items:[]};throw Error('unexpected source');};for(let i=0;i<8&&s.phase!=='done';i++)await advance(s,{get});assert.equal(s.phase,'done');assert.equal(urls.length,2);assert.deepEqual(s.positions.map(p=>p.platform),['Tonstakers']);assert.deepEqual(s.coverage.map(c=>c.name),['Tonstakers','Bemo','Hipo']);});
+test('payout candidate requires exact code hash and own NFT',()=>{const item={address:b,owner:{address:a},code_hash:'nikjJ0/YOGDVua1Ls08qbaPJPwsl8K6XOr8nxt81n48='};assert.equal(payoutCandidate(item,a).platform,'Hipo');assert.equal(payoutCandidate(item,b),null);assert.equal(payoutCandidate({...item,code_hash:'unknown'},a),null);assert.equal(decodePayout({status:'uninit'}),null);});
