@@ -1,5 +1,5 @@
 import {test} from 'node:test';import assert from 'node:assert/strict';import worker,{freeScan} from './worker.mjs';
-import {newJob,advance,finishEarly,progressText,matchPools,dexPositions} from './scan-stages.mjs';
+import {newJob,advance,advanceBatch,finishEarly,progressText,matchPools,dexPositions} from './scan-stages.mjs';
 import {farmPositions,inspectDeposit} from './dex-extra.mjs';
 import {buildIndex,buildDelta} from './raffles-index.mjs';
 import {DatabaseSync} from 'node:sqlite';
@@ -12,6 +12,10 @@ import {lendingReceipts,coffinUserAddress,coffinAmounts,inspectCoffin} from './l
 import {nftPositions} from './scout.mjs';
 import {Address,beginCell} from '@ton/core';
 const a='0:'+'a'.repeat(64),b='0:'+'b'.repeat(64);
+test('batch combines short stages and stops before heavy reader',async()=>{const s={...newJob(a,'lending-1'),startedAt:1000};let requests=0;await advanceBatch(s,{get:async()=>{requests++;return {balances:[]};},coffinReader:async()=>{assert.fail('heavy stage must be separate');}},()=>1000);assert.equal(requests,1);assert.equal(s.phase,'coffin');assert.equal(s.seq,2);let reads=0;await advanceBatch(s,{coffinReader:async()=>{reads++;return [];}},()=>1000);assert.equal(reads,1);assert.equal(s.phase,'done');});
+test('batch yields on wall-time budget and resumes at next phase',async()=>{let now=1000;const s={...newJob(a,'liquid-staking'),startedAt:now};await advanceBatch(s,{get:async()=>{now+=9000;return {balances:[]};}},()=>now);assert.equal(s.phase,'lst-nfts');assert.equal(s.seq,2);await advanceBatch(s,{get:async()=>({nft_items:[]})},()=>now);assert.equal(s.phase,'payout-check');});
+test('batch respects deadline and completed cancellation',async()=>{const s={...newJob(a,'lending-1'),startedAt:0};await advanceBatch(s,{get:async()=>{assert.fail('expired job queried source');}},()=>300001);assert.equal(s.phase,'done');assert.match(s.stopReason,/лимит/);const seq=s.seq;await advanceBatch(s,{},()=>300002);assert.equal(s.seq,seq);});
+test('batch caps repeated page processing at three stages',async()=>{const s={...newJob(a,'liquid-staking-2'),startedAt:1000,phase:'lst-balances',wallet:a};let pages=0;await advanceBatch(s,{get:async()=>{pages++;return {balances:Array.from({length:100},()=>({jetton:{address:b},balance:'0'}))};}},()=>1000);assert.equal(pages,3);assert.equal(s.offset,300);assert.equal(s.phase,'lst-balances');});
 test('unauthenticated webhook does not queue',async()=>{const r=await worker.fetch(new Request('https://x/telegram',{method:'POST',body:'{}'}),{WEBHOOK_SECRET:'test'});assert.equal(r.status,401);});
 test('authenticated webhook queues update',async()=>{let received;const r=await worker.fetch(new Request('https://x/telegram',{method:'POST',headers:{'X-Telegram-Bot-Api-Secret-Token':'test'},body:JSON.stringify({update_id:123})}),{WEBHOOK_SECRET:'test',UPDATES:{send:async u=>{received=u;}}});assert.equal(r.status,200);assert.equal(received.update_id,123);});
 test('free mode reports coverage honestly',async()=>{const r=await freeScan(a,async url=>url.includes('/nfts?')?{nft_items:[{address:b,owner:{address:b},sale:{address:b,owner:{address:a},market:{name:'Getgems'}}}]}:{assets:[]});assert.equal(r.positions.length,1);assert.equal(r.coverage.find(c=>c.name==='JVault v2/legacy').status,'pending');});

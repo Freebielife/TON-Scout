@@ -10,6 +10,23 @@ const TON='https://tonapi.io/v2';
 const pos=v=>BigInt(v??0)>0n;
 const pending=['WebDOM direct'];
 export const MAX_SCAN_MS=300000;
+export const MAX_BATCH_STAGES=3;
+export const MAX_BATCH_WALL_MS=8000;
+// Only bounded, inexpensive stages may share one queue delivery. Contract
+// readers and SDK operations remain isolated to preserve the free CPU budget.
+const lightStages=new Set(['resolve','nft','defi','jettons','jvault-directory','dex','farm','raffles-index','market-index','market-check','lst-balances','lst-nfts','lending-balances']);
+export async function advanceBatch(s,deps,clock=Date.now){
+  const started=clock();let count=0;
+  while(s.phase!=='done'&&count<MAX_BATCH_STAGES){
+    if(clock()-s.startedAt>=MAX_SCAN_MS){finishEarly(s,'достигнут лимит 5 минут');break;}
+    if(count>0&&(!lightStages.has(s.phase)||clock()-started>=MAX_BATCH_WALL_MS))break;
+    const wasLight=lightStages.has(s.phase),seq=s.seq;
+    await advance(s,deps);count++;
+    if(s.seq===seq)throw Error('Stage did not advance');
+    if(!wasLight)break;
+  }
+  return s;
+}
 export const CACHE_TTL_MS=3600000;
 export const ACTIVE_SCAN_MODE='lending-1'; // Switch to 'full' for the final integrated audit.
 export function newJob(input,mode='full'){return {input,mode,wallet:null,phase:'resolve',offset:0,positions:[],coverage:[],held:[],pools:[],directory:[],poolIndex:0,failures:0,seq:0};}
@@ -34,7 +51,7 @@ export function progressText(s,now=Date.now()){const labels={'lending-balances':
 // Token names are never proof of a DEX LP. Match a recognized contract interface
 // returned by TonAPI to the actual nonzero jetton master balance.
 export function dexPositions(balances,accounts){const byAddress=new Map(accounts.map(a=>[raw(a.address),a]));return balances.flatMap(b=>{if(!pos(b.balance))return [];const a=byAddress.get(raw(b.address));if(!a||a.status!=='active'||!a.interfaces?.includes('jetton_master'))return [];const isDeDust=a.interfaces.includes('dedust_pool'),isSton=a.interfaces.some(i=>/^stonfi_pool(?:_v[12](?:_[a-z0-9_]+)?)?$/.test(i));if(isDeDust===isSton)return [];const platform=isDeDust?'DeDust':'STON.fi';return [{id:`lp:${raw(b.address)}`,platform,kind:'lp',label:b.symbol||'LP',amount:units(b.balance,b.decimals),status:'position',contract:raw(b.address),source:'TonAPI jetton balance + pool interface',note:'LP-токены в кошельке; не стоимость активов пула. Фарминг и незавершённые депозиты отдельно.'}];});}
-// Exactly one page or one pool per queue delivery. No unbounded loops.
+// One page or pool per stage; advanceBatch groups at most three light stages.
 export async function advance(s,{get,jvaultPool,getDirectory,saveDirectory,getAccounts,depositPool,legacyReader,rafflesTokens,rafflesReader,fragmentReader,payoutReader,coffinReader}){
   if(s.phase==='resolve'){s.wallet=await resolve(s.input,get);s.phase=s.mode==='lending-1'?'lending-balances':liquidTest(s)?'lst-balances':'nft';}
   else if(s.phase==='lending-balances'){
