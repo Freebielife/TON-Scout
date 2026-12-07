@@ -6,12 +6,20 @@ const masters=new Map([
  ['EQC98_qAmNEptUtPc7W6xdHh_ZHrBUFpw5Ft_IzNU20QAJav',['Tonstakers','tsTON']],
  ['EQCSxGZPHqa3TtnODgMan8CEM0jf6HpY-uon_NMeFgjKqkEY',['Bemo','bmGRAM']],
  ['EQDNhy-nxYFgUqzfUzImBEP67JqsyMIcyk2S5_RwNNEYku0k',['Bemo','stGRAM (legacy)']],
- ['EQDPdq8xjAhytYqfGSX8KcFWIReCufsB9Wdg0pLlYSO_h76w',['Hipo','hGRAM']]
+ ['EQDPdq8xjAhytYqfGSX8KcFWIReCufsB9Wdg0pLlYSO_h76w',['Hipo','hGRAM']],
+ // KTON official media kit; Whales official liquid staking page;
+ // MyTonWallet's STAKED_TON_SLUG and verified on-chain metadata.
+ ['EQBuIhXNNkWf9AW9miNGNTSO_uFZ23ejfIWrieXge5f733mw',['KTON','KTON']],
+ ['EQB0SoxuGDx5qjVt0P_bPICFeWdFLBmVopHhjgfs0q-wsTON',['Whales Liquid','wsTON']],
+ ['EQCqC6EhRJ_tpWngKxL6dV0k6DSnRUrs9GSVkLbfdCqsj6TE',['MyTonWallet Staked','STAKED']]
 ].map(([a,v])=>[raw(a),v]));
-export const liquidProtocols=['Tonstakers','Bemo','Hipo'];
-export function liquidPositions(balances){return balances.flatMap(b=>{
+export const liquidGroup1=['Tonstakers','Bemo','Hipo'];
+export const liquidGroup2=['KTON','Whales Liquid','MyTonWallet Staked'];
+export const liquidProtocols=[...liquidGroup1,...liquidGroup2];
+export const protocolsFor=mode=>mode==='liquid-staking'?liquidGroup1:mode==='liquid-staking-2'?liquidGroup2:liquidProtocols;
+export function liquidPositions(balances,mode='full'){const selected=protocolsFor(mode);return balances.flatMap(b=>{
  const address=raw(b.jetton?.address||b.address), entry=masters.get(address);
- if(!entry||BigInt(b.balance)<=0n)return [];
+ if(!entry||!selected.includes(entry[0])||BigInt(b.balance)<=0n)return [];
  return [{id:`lst:${address}`,platform:entry[0],kind:'liquid_staking',label:entry[1],amount:units(b.balance,9),status:'position',contract:address,source:'TonAPI balance + known jetton master',note:'Ликвидный токен стейкинга на кошельке; количество LST, не эквивалент GRAM.'}];
 });}
 
