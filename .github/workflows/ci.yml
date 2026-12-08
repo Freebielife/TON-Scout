@@ -33,3 +33,4 @@ jobs:
           name: tonscout-offline-ui
           path: .preview/*-mobile.png
           retention-days: 3
+          include-hidden-files: true
