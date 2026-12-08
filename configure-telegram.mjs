@@ -4,8 +4,8 @@ export async function ensureCallbacks(call,secret){
  const expected='https://ton-scout.vadikvladun.workers.dev/telegram';
  const endpointMatches=info.url===expected;
  const allowed=info.allowed_updates;
- const fix=!endpointMatches||(Array.isArray(allowed)&&allowed.length>0&&(!allowed.includes('message')||!allowed.includes('callback_query')));
- if(fix)await call('setWebhook',{url:expected,secret_token:secret,allowed_updates:[...new Set([...(allowed||[]),'message','callback_query'])],drop_pending_updates:false});
+ const fix=!endpointMatches||(Array.isArray(allowed)&&allowed.length>0&&(!allowed.includes('message')||!allowed.includes('callback_query')||!allowed.includes('widget_query')));
+ if(fix)await call('setWebhook',{url:expected,secret_token:secret,allowed_updates:[...new Set([...(allowed||[]),'message','callback_query','widget_query'])],drop_pending_updates:false});
  return {endpointMatched:endpointMatches,callbackDelivery:fix?'repaired':'enabled',pendingUpdates:Number(info.pending_update_count)||0,hasWebhookError:Boolean(info.last_error_date)};
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){

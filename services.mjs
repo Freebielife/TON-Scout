@@ -1,29 +1,29 @@
 // Project identifiers are stable API/state values, independent of translated labels.
 export const SERVICES = [
   ['getgems','Getgems',7,'https://getgems.io/'],
-  ['marketapp','MarketApp',null,'https://marketapp.org/'],
+  ['marketapp','MarketApp',6,'https://marketapp.org/'],
   ['fragment','Fragment',5,'https://fragment.com/'],
-  ['webdom','webdom.ton',null,null],
+  ['webdom','webdom.ton',168,'https://webdom.market/'],
   ['jvault','JVault',167,'https://jvault.xyz/staking/v2/stake'],
   ['stonfi','STON.fi',19,'https://app.ston.fi/'],
   ['dedust','DeDust',20,'https://dedust.io/'],
   ['raffles','Ton Raffles',null,'https://tonraffles.app/'],
   ['evaa','EVAA',30,'https://app.evaa.finance/'],
-  ['tonstakers','Tonstakers',null,'https://app.tonstakers.com/'],
-  ['bemo','Bemo',null,'https://app.bemo.fi/'],
-  ['hipo','Hipo',null,'https://app.hipo.finance/'],
-  ['kton','KTON',null,'https://app.kton.io/'],
+  ['tonstakers','Tonstakers',25,'https://app.tonstakers.com/'],
+  ['bemo','Bemo',26,'https://app.bemo.fi/'],
+  ['hipo','Hipo',196,'https://app.hipo.finance/'],
+  ['kton','KTON',28,'https://app.kton.io/'],
   ['whales','Whales Liquid',null,'https://tonwhales.com/staking/liquid'],
-  ['mytonwallet','MyTonWallet Staked',null,'https://mytonwallet.io/'],
+  ['mytonwallet','MyTonWallet Staked',12,'https://mytonwallet.io/'],
   ['coffin','Coffin.Meme',null,'https://coffin.meme/'],
-  ['giftcredit','GiftCredit',null,null],
+  ['giftcredit','GiftCredit',null,'https://t.me/GiftToCreditBot'],
   ['affluent','Affluent',null,'https://app.affluent.org/']
-].map(([id,name,flagNumber,url])=>({id,name,flagNumber,url}));
+].map(([id,name,flagNumber,url])=>({id,name,flagNumber,url,...(id==='raffles'?{flagAsset:'assets/raff-flag.webp'}:{})}));
 export const SERVICE_IDS=SERVICES.map(s=>s.id);
 export const serviceById=id=>SERVICES.find(s=>s.id===id);
 export function serviceId(name='') {
   const n=String(name).toLowerCase();
-  if(n.includes('getgems'))return 'getgems';
+  if(/get\s*gems/.test(n))return 'getgems';
   if(n.includes('marketapp'))return 'marketapp';
   if(n.includes('fragment'))return 'fragment';
   if(n.includes('webdom'))return 'webdom';

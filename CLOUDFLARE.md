@@ -1,3 +1,14 @@
+## Beta 0.13 — compact reports and instant project selection
+
+- Display preserves a supplied mainnet friendly address (EQ/UQ). Domain input displays the domain and its resolved friendly wallet address. Canonical raw addresses remain internal.
+- Preferred selector: a self-contained Telegram HTML widget inside the private chat. All eighteen projects are visible without pagination. Selection changes are local only. Start submits one validated bit mask bound to the saved chat/session; no per-toggle D1 writes or blockchain requests. Empty masks, unknown bits, mismatched users and stale sessions are rejected. No wallet connection or signature is requested.
+- A complete native two-column button list remains available through “Обычный список” and automatically when Telegram rejects widgets. Native buttons retain Telegram's callback round-trip; only the widget provides local selection.
+- Widget queries are authenticated by the normal Telegram webhook secret and private-chat sender identity. Start persists the job and enqueues source work before acknowledging success. Repeated deliveries resume the same job. No background widget polling.
+- Reports contain only asset/pool name, available quantity, essential debt/unlock information and an allowlisted marketplace/protocol link. Internal source/receipt/owner/API descriptions remain in stored diagnostics, not public reports or legacy detail buttons.
+- Getgems and MarketApp item links use friendly NFT addresses. Fragment supports known username/number paths. JVault uses its named pool route and STON.fi LP uses its pool route. Otherwise links use a verified official app entry point. No Tonviewer fallback is used for managing assets.
+- Added user-specified flags: MarketApp #006, webdom via WEB3 #168, Tonstakers #025, Bemo #026, Hipo #196, KTON #028, MyTonWallet #012. RAFF artwork comes from the owner's RAFF repository, not a placeholder emoji number. Widget artwork is a tiny offline static sprite. Native buttons/rich reports use real custom emoji where an ID exists; RAFF's animated report flag still needs a Telegram custom-emoji ID.
+- Verification uses mocked provider/Telegram calls and offline rendering. No live wallet scan or index refresh is required for this update.
+
 ## Language onboarding quota handling
 
 Language buttons use standard 🇷🇺 / 🇬🇧 emoji. If D1 rejects a data write because of its daily quota, an interactive update now sends a localized limit notice and is acknowledged rather than silently failing through immediate retries. The language is not represented as saved when storage rejected it. Persisted scan jobs remain recoverable by the watchdog. Deployment performs one labelled source-cache write probe (nonblocking) to distinguish schema migration success from actual data-write availability.

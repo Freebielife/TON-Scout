@@ -7,3 +7,8 @@ wrangler.json
 .dev.vars*
 raffles-index.generated.sql
 market-index.generated.sql
+
+
+.flags-build/
+
+.preview/

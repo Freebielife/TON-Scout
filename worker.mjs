@@ -1,5 +1,6 @@
-import {language,tr,button,languageMenu,promptMenu,selectionView,validateWallet,progress,reportView,groupView,esc} from './ui.mjs';
-import {SERVICE_IDS} from './services.mjs';
+import {selectorWidget,parseSelection} from './selector.mjs';
+import {language,tr,button,languageMenu,promptMenu,selectionView,validateWallet,progress,reportView,groupView,esc,walletHTML,walletPresentation} from './ui.mjs';
+import {SERVICE_IDS,serviceId,serviceById} from './services.mjs';
 // Cloudflare Free MVP. Independent from the Node long-polling entry point.
 import { resolve, nftPositions, defiPositions } from './scout.mjs';
 import { newJob, advanceBatch, readJVault, finishEarly, MAX_SCAN_MS, CACHE_TTL_MS } from './scan-stages.mjs';
@@ -65,7 +66,7 @@ function source(env){let next=0;return async(url,body)=>{const delay=next-Date.n
 async function handle(update,env){
  const q=update.callback_query,m=q?.message||update.message;if(!m||m.chat?.type!=='private')return;
  const chat=m.chat.id,tg=api(env),db=env.DB;
- if(q)try{await tg('answerCallbackQuery',{callback_query_id:q.id});}catch{};
+ if(q&&!q.fromWidget)try{await tg('answerCallbackQuery',{callback_query_id:q.id});}catch{};
  const pref=await db.prepare('SELECT language,session FROM chat_preferences WHERE chat_id=?').bind(chat).first();
  let lang=language(pref?.language),session=pref?.session?JSON.parse(pref.session):null;
  const send=(text,rows=[])=>sendText(tg,chat,text,rows);
@@ -73,7 +74,10 @@ async function handle(update,env){
  const prompt=()=>send(tr(lang,'address'),promptMenu(lang));
  const chooseLanguage=()=>send('Выберите язык / Choose language',languageMenu);
  const readReport=async()=>{const row=await db.prepare('SELECT report FROM reports WHERE chat_id=?').bind(chat).first();if(!row)return null;const r=JSON.parse(row.report);r.id||='latest';return r;};
- const showSelection=async(edit=false)=>{const v=selectionView(session,lang);return sendText(tg,chat,v.text,v.rows,edit?m.message_id:undefined);};
+ const showSelection=async(edit=false,plain=false)=>{
+  if(!edit&&!plain)try{return await tg('sendWidget',{chat_id:chat,...selectorWidget(session,lang),reply_markup:{inline_keyboard:[[button(tr(lang,'plain'),`plain:${session.id}`),button(tr(lang,'other'),'scan')]]}});}catch(e){if(!unsupported(e)&&e.status!==403)throw e;}
+  const v=selectionView(session,lang);return sendText(tg,chat,v.text,v.rows,edit?m.message_id:undefined);
+ };
  const readJob=()=>db.prepare('SELECT job_id,state FROM scan_jobs WHERE chat_id=?').bind(chat).first();
  const resume=async row=>{if(!row)return false;const s=JSON.parse(row.state);if(s.phase==='done'&&s.delivered)return false;if(s.phase==='done'||Date.now()-s.startedAt>=MAX_SCAN_MS)await processStage({chat,jobId:row.job_id,seq:s.seq},env);else await send(progress(s));return true;};
  const data=q?.data||'',text=m.text?.trim()||'';
@@ -81,26 +85,25 @@ async function handle(update,env){
  if(/^lang:(ru|en)$/.test(data)){lang=data.slice(5);session=null;await savePrefs();return prompt();}
  if(!pref)return chooseLanguage();
  if(data==='noop')return;
+ if(data.startsWith('plain:')){if(!session||session.id!==data.slice(6)||session.startedJob)return send(tr(lang,'stale'));return showSelection(false,true);}
  if(data.startsWith('cancel:'))return send(tr(lang,'wait'));
  if(data==='scan'||data==='home'||/^\/(start|help|scan)(?:@\w+)?(?: |$)/.test(text)){if(await resume(await readJob()))return;session=null;await savePrefs();return prompt();}
  if(data==='wallets'||text==='/wallets'){
   const {results}=await db.prepare('SELECT wallet FROM wallets WHERE chat_id=? ORDER BY wallet LIMIT 10').bind(chat).all();
-  return send(tr(lang,results.length?'wallets':'emptyWallets'),[...results.map((r,i)=>[button(`${i+1}. ${r.wallet.slice(0,12)}…`,`w:${i}`)]),[button(tr(lang,'new'),'scan')]]);
+  return send(tr(lang,results.length?'wallets':'emptyWallets'),[...results.map((r,i)=>[button(`${i+1}. ${walletPresentation(r.wallet,r.wallet).displayWallet.slice(0,12)}…`,`w:${i}`)]),[button(tr(lang,'new'),'scan')]]);
  }
  if(data.startsWith('report')||data.startsWith('coverage')||data.startsWith('group:')||data.startsWith('change:')||data==='again'||data==='save'||text==='/history'){
   const r=await readReport();if(!r)return send(tr(lang,'noReport'));
   const parts=data.split(':');if(parts[1]&&parts[1]!==r.id&&parts[1]!=='latest')return send(tr(lang,'stale'));
   if(data.startsWith('coverage')){
-   const items=r.coverage||[],pages=Math.max(1,Math.ceil(items.length/6)),page=Math.max(0,Math.min(pages-1,Number(parts[2])||0));
-   const rows=pages>1?[[button('‹',`coverage:${r.id}:${Math.max(0,page-1)}`),button('›',`coverage:${r.id}:${Math.min(pages-1,page+1)}`)]]:[];
-   rows.push([button(tr(lang,'prev'),`report:${r.id}`)]);
-   return send(`<b>${tr(lang,'details')} · ${page+1}/${pages}</b>\n\n`+items.slice(page*6,page*6+6).map(c=>`<b>${esc(String(c.name).slice(0,80))}</b> · ${tr(lang,'source_'+c.status)}${lang==='ru'?'\n'+esc(String(c.note||'').slice(0,350)):''}`).join('\n\n'),rows);
+   const ids=r.services||[...new Set((r.positions||[]).map(p=>serviceId(p.platform)).filter(Boolean))];
+   return send(ids.map(id=>{const checks=(r.coverage||[]).filter(c=>serviceId(c.name)===id),error=checks.some(c=>c.status==='error');return `<b>${esc(serviceById(id)?.name||'')}</b> · ${tr(lang,error?'source_error':'source_partial')}`;}).join('\n')||tr(lang,'noReport'),[[button(tr(lang,'prev'),`report:${r.id}`)]]);
   }
   if(data.startsWith('group:')){const v=groupView(r,parts[2],Number(parts[3])||0,lang);return v?send(v.text,v.rows):send(tr(lang,'stale'));}
   if(data.startsWith('change:')||data==='again'){
    if(await resume(await readJob()))return;
    try{await validateWallet(r.wallet,source(env));}catch(e){return send(tr(lang,e.code||'network'));}
-   session={id:String(update.update_id),wallet:r.wallet,input:r.wallet,services:[],page:0,validatedAt:Date.now(),lastUpdate:update.update_id};await savePrefs();return showSelection();
+   session={id:String(update.update_id),wallet:r.wallet,input:r.input||r.domain||r.wallet,...walletPresentation(r.displayWallet||r.input||r.wallet,r.wallet),domain:r.domain||null,services:[],page:0,validatedAt:Date.now(),lastUpdate:update.update_id};await savePrefs();return showSelection();
   }
   if(data==='save'){await db.prepare('INSERT OR IGNORE INTO wallets(chat_id,wallet) SELECT ?,? WHERE (SELECT COUNT(*) FROM wallets WHERE chat_id=?) < 10').bind(chat,r.wallet,chat).run();return send(tr(lang,'saved'));}
   return sendReport(tg,chat,r,lang);
@@ -108,7 +111,7 @@ async function handle(update,env){
  if(/^(pick|all|none|page|go):/.test(data)){
   const [action,token,value]=data.split(':'),old=await readJob();
   // Redelivering a start callback resumes the same job, without charging cooldown twice.
-  if(action==='go'&&old?.job_id===String(update.update_id)){const s=JSON.parse(old.state);if(!s.delivered)await env.UPDATES.send({type:'scan-stage',chat,jobId:old.job_id,seq:s.seq});return;}
+  if(action==='go'&&old?.job_id===String(update.update_id)){const s=JSON.parse(old.state);if(!s.delivered)await env.UPDATES.send({type:'scan-stage',chat,jobId:old.job_id,seq:s.seq});return {started:true};}
   if(!session||token!==session.id)return send(tr(lang,'stale'));
   if(session.startedJob)return send(tr(lang,'stale'));
   if(action!=='go'){
@@ -119,20 +122,22 @@ async function handle(update,env){
    }
    return showSelection(true);
   }
+  if(q.fromWidget)session.services=q.selectedServices;
   if(!session.services.length)return send(tr(lang,'empty'));
   if(await resume(old))return;
   if(Date.now()-session.validatedAt>900000){try{await validateWallet(session.wallet,source(env));session.validatedAt=Date.now();}catch(e){return send(tr(lang,e.code||'network'));}}
   const now=Date.now(),gate=await db.prepare('INSERT INTO scan_gate(chat_id,ts) VALUES (?,?) ON CONFLICT(chat_id) DO UPDATE SET ts=excluded.ts WHERE scan_gate.ts < ?').bind(chat,now,now-60000).run();
   if(!gate.meta.changes)return send(tr(lang,'cooldown'));
-  const jobId=String(update.update_id),state={...newJob(session.wallet,'custom',session.services),wallet:session.wallet,phase:'nft',language:lang,startedAt:now,updatedAt:now};
+  const jobId=String(update.update_id),state={...newJob(session.wallet,'custom',session.services),wallet:session.wallet,displayWallet:session.displayWallet,domain:session.domain,input:session.input,phase:'nft',language:lang,startedAt:now,updatedAt:now};
   try{await db.prepare('INSERT INTO scan_jobs(chat_id,job_id,state) VALUES (?,?,?) ON CONFLICT(chat_id) DO UPDATE SET job_id=excluded.job_id,state=excluded.state').bind(chat,jobId,JSON.stringify(state)).run();}
   catch(e){try{await db.prepare('DELETE FROM scan_gate WHERE chat_id=? AND ts=?').bind(chat,now).run();}catch{}throw e;}
   // Persist/enqueue before progress; starting a scan never depends on a Telegram edit.
   await env.UPDATES.send({type:'scan-stage',chat,jobId,seq:0});
-  session.startedJob=jobId;await savePrefs();
+  session.startedJob=jobId;try{await savePrefs();}catch{console.warn('TON Scout: selector state unavailable; persisted job remains queued');}
+  if(q.fromWidget){await tg('answerWidgetQuery',{widget_query_id:q.id,data:JSON.stringify({ok:true})});q.widgetAnswered=true;}
   try{const sent=await send(progress(state));if(sent?.message_id){state.progressId=sent.message_id;state.progressAt=Date.now();await db.prepare('UPDATE scan_jobs SET state=? WHERE chat_id=? AND job_id=?').bind(JSON.stringify(state),chat,jobId).run();}}catch{console.warn('TON Scout: progress unavailable; job remains queued');}
   try{await tg('editMessageReplyMarkup',{chat_id:chat,message_id:m.message_id,reply_markup:{inline_keyboard:[]}});}catch{}
-  return;
+  return {started:true};
  }
  if(q&&!/^w:\d$/.test(data))return;
  if(!q&&text.startsWith('/'))return prompt();
@@ -143,8 +148,23 @@ async function handle(update,env){
  if((session?.lastUpdate||0)>=update.update_id)return;
  let checked;
  try{checked=session?.input===input&&Date.now()-session.validatedAt<300000?{wallet:session.wallet}:await validateWallet(input,source(env));}catch(e){return send(tr(lang,e.code||'network'),promptMenu(lang));}
- session={id:String(update.update_id),wallet:checked.wallet,input,services:[],page:0,validatedAt:Date.now(),lastUpdate:update.update_id};
+ session={id:String(update.update_id),wallet:checked.wallet,...walletPresentation(input,checked.wallet),input,services:[],page:0,validatedAt:Date.now(),lastUpdate:update.update_id};
  await savePrefs();return showSelection();
+}
+
+export async function handleWidget(update,env){
+ const w=update.widget_query,tg=api(env);
+ if(!w?.id||w.chat?.type!=='private'||w.from?.id!==w.chat.id||w.type?.type!=='data'){if(w?.id)await tg('answerWidgetQuery',{widget_query_id:w.id,data:JSON.stringify({ok:false})});return;}
+ let selection;try{selection=parseSelection(w.data);}catch{await tg('answerWidgetQuery',{widget_query_id:w.id,data:JSON.stringify({ok:false,text:tr(w.from.language_code,'empty')})});return;}
+ try{
+  const callback={id:w.id,from:w.from,fromWidget:true,selectedServices:selection.services,data:`go:${selection.token}`,message:{chat:w.chat,message_id:w.message_id}};
+  const result=await handle({update_id:update.update_id,callback_query:callback},env);
+  if(!callback.widgetAnswered)await tg('answerWidgetQuery',{widget_query_id:w.id,data:JSON.stringify({ok:result?.started===true,text:result?.started?undefined:tr(w.from.language_code,'technicalError')})});
+ }catch(e){
+  const quota=/D1_ERROR.*(?:row (?:read|write)|daily).*limit/i.test(String(e?.message||''));
+  await tg('answerWidgetQuery',{widget_query_id:w.id,data:JSON.stringify({ok:false,text:tr(w.from.language_code,quota?'storageLimit':'technicalError')})});
+  if(!quota)throw e;
+ }
 }
 
 async function processStage(msg,env){
@@ -153,7 +173,7 @@ async function processStage(msg,env){
   if(s.phase==='done'){if(s.delivered)return;}
   else {if(Date.now()-s.startedAt>=MAX_SCAN_MS)finishEarly(s,tr(s.language,'timeout'));else try{const get=source(env);await advanceBatch(s,{get,jvaultPool:(p,w)=>readJVault(p,w,env),depositPool:(p,w)=>readDeposit(p,w,env),legacyReader:(p,w)=>readLegacy(p,w,env),rafflesReader:(p,w)=>readRafflesLock(p,w,env),fragmentReader:(p,w)=>inspectFragment(p,w,get),payoutReader:(p,w)=>inspectPayout(p,w,get),coffinReader:w=>inspectCoffin(w,get),rafflesTokens:async owner=>{const m=await db.prepare('SELECT generation, (SELECT updated_at FROM source_cache WHERE name=\'raffles-index-freshness\') AS refreshed_at FROM raffles_index_meta WHERE id=1').first();if(!m)throw Error('Missing index');const {results}=await db.prepare('SELECT token FROM raffles_index WHERE owner=? AND generation=? ORDER BY token').bind(owner,m.generation).all();return {tokens:results.map(r=>r.token),age:Date.now()-(m.refreshed_at??m.generation)};},getAccounts:async account_ids=>{const r=await get(`${TON}/accounts/_bulk`,{account_ids});if(!Array.isArray(r.accounts))throw Error('Invalid account response');return r.accounts;},getDirectory:async()=>{const c=await db.prepare('SELECT data FROM source_cache WHERE name=? AND updated_at>?').bind('jvault-v2',Date.now()-CACHE_TTL_MS).first();return c?JSON.parse(c.data):null;},saveDirectory:async data=>db.prepare('INSERT INTO source_cache(name,data,updated_at) VALUES (?,?,?) ON CONFLICT(name) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at').bind('jvault-v2',JSON.stringify(data),Date.now()).run()});}catch(e){s.phase='done';s.coverage.push({name:'Адрес',status:'error',note:/^Source HTTP \d{3}$/.test(e.message)?e.message:'Не удалось определить адрес.'});s.checkedAt=new Date().toISOString();s.seq++;}s.updatedAt=Date.now();if(s.progressId&&s.phase!=='done'&&Date.now()-(s.progressAt||0)>=15000){try{await tg('editMessageText',{chat_id:chat,message_id:s.progressId,text:progress(s),reply_markup:{inline_keyboard:[]}});s.progressAt=Date.now();}catch{}}await db.prepare('UPDATE scan_jobs SET state=? WHERE chat_id=? AND job_id=?').bind(JSON.stringify(s),chat,jobId).run();}
   if(s.phase!=='done'){await env.UPDATES.send({type:'scan-stage',chat,jobId,seq:s.seq},{delaySeconds:2});return;}
-  const r={id:jobId,mode:s.mode||'full',services:s.services,language:s.language||'ru',wallet:s.wallet,positions:s.positions,coverage:s.coverage,checkedAt:s.checkedAt,stopReason:s.stopReason};
+  const r={id:jobId,mode:s.mode||'full',services:s.services,language:s.language||'ru',wallet:s.wallet,input:s.input,displayWallet:s.displayWallet,domain:s.domain,positions:s.positions,coverage:s.coverage,checkedAt:s.checkedAt,stopReason:s.stopReason};
   if(s.wallet&&!s.reportSaved){await db.prepare('INSERT INTO reports(chat_id,report) VALUES (?,?) ON CONFLICT(chat_id) DO UPDATE SET report=excluded.report').bind(chat,JSON.stringify(r)).run();s.reportSaved=true;}
   if(!s.finalMessageId){
     const sent=s.wallet?await sendReport(tg,chat,r):await sendText(tg,chat,tr(s.language,'failed'),promptMenu(s.language));
@@ -169,7 +189,7 @@ export default {
   async scheduled(_event,env){const now=Date.now();const {results}=await env.DB.prepare("SELECT chat_id,job_id,state FROM scan_jobs WHERE (json_extract(state,'$.phase') != 'done' AND (coalesce(json_extract(state,'$.updatedAt'),json_extract(state,'$.startedAt')) < ? OR json_extract(state,'$.startedAt') < ?)) OR (json_extract(state,'$.phase')='done' AND coalesce(json_extract(state,'$.delivered'),0)=0) LIMIT 20").bind(now-60000,now-MAX_SCAN_MS).all();for(const row of results){const s=JSON.parse(row.state);await env.UPDATES.send({type:'scan-stage',chat:row.chat_id,jobId:row.job_id,seq:s.seq});}},
   async fetch(request,env){const url=new URL(request.url);if(request.method==='GET'&&url.pathname==='/health')return jsonResponse({service:'ton-scout',mode:'free-beta'});if(request.method!=='POST'||url.pathname!=='/telegram')return jsonResponse({error:'not found'},404);
     if(!env.WEBHOOK_SECRET||request.headers.get('X-Telegram-Bot-Api-Secret-Token')!==env.WEBHOOK_SECRET)return jsonResponse({error:'unauthorized'},401);
-    let u;try{u=await request.json();}catch{return jsonResponse({error:'invalid JSON'},400);}if(!Number.isSafeInteger(u.update_id))return jsonResponse({error:'invalid update'},400);await env.UPDATES.send(u);return jsonResponse({ok:true});},
+    let u;try{u=await request.json();}catch{return jsonResponse({error:'invalid JSON'},400);}if(!Number.isSafeInteger(u.update_id))return jsonResponse({error:'invalid update'},400);if(u.widget_query){await handleWidget(u,env);return jsonResponse({ok:true});}await env.UPDATES.send(u);return jsonResponse({ok:true});},
   async queue(batch,env){
     for(const msg of batch.messages){
       try{if(msg.body.type==='scan-stage')await processStage(msg.body,env);else await handle(msg.body,env);msg.ack();}
