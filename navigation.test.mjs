@@ -72,7 +72,7 @@ test('known flag numbers are resolved to Telegram IDs; unknown services stay und
  assert.equal(flags.getgems,'10007');assert.equal(flags.jvault,'10167');assert.equal(flags.marketapp,'10006');assert.equal(flags.tonstakers,'10025');assert.equal(flags.bemo,'10026');assert.equal(flags.hipo,'10196');assert.equal(flags.kton,'10028');assert.equal(flags.mytonwallet,'10012');assert.equal(flags.webdom,'10168');assert.equal(flags.whales,undefined);assert.equal(flags.raffles,undefined);assert.throws(()=>flagsFromSet({name:'other'}));
 });
 
-function harness({quota=false}={}){
+function harness({quota=false,telegramFailure=()=>null}={}){
  const sqlite=new DatabaseSync(':memory:');sqlite.exec(readFileSync(new URL('./schema.sql',import.meta.url),'utf8'));
  const DB={prepare(sql){return {bind(...v){return {
   first:async()=>sqlite.prepare(sql).get(...v)||null,
@@ -83,7 +83,7 @@ function harness({quota=false}={}){
  const env={DB,BOT_TOKEN:'test',UPDATES:{send:async msg=>{events.push('queued');queue.push(msg);}}};
  const oldFetch=globalThis.fetch;
  globalThis.fetch=async(url,options)=>{
-  if(String(url).includes('api.telegram.org')){const method=String(url).split('/').at(-1),body=JSON.parse(options.body);sent.push({method,body});events.push(method);return Response.json({ok:true,result:{message_id:messageId++}});}
+  if(String(url).includes('api.telegram.org')){const method=String(url).split('/').at(-1),body=JSON.parse(options.body);sent.push({method,body});events.push(method);const failure=telegramFailure(method,body);if(failure)return Response.json({ok:false,error_code:failure,description:'test rejection'},{status:failure});return Response.json({ok:true,result:{message_id:method.startsWith('editMessage')?body.message_id:messageId++}});}
   sourceUrls.push(String(url));if(String(url).includes('/blockchain/accounts/'))return Response.json({address:a,status:'active',balance:'0'});
   if(String(url).includes('/nfts?'))return Response.json({nft_items:[]});throw Error('Unexpected source');
  };
@@ -95,7 +95,7 @@ test('end-to-end onboarding, validation, empty selection, toggle replay, start r
   await h.text('/start');assert.equal(h.sourceUrls.length,0);assert.match(h.sent.at(-1).body.text,/Choose language/);
   await h.callback('lang:en');assert.equal(h.sent.at(-1).body.text,'Send a wallet address or a .ton domain.');
   await h.text(a);assert.equal(h.sourceUrls.length,1);let s=h.session();assert.deepEqual(s.services,[]);assert.equal(h.queue.length,0);
-  await h.callback(`go:${s.id}`);assert.equal(h.queue.length,0);assert.match(h.sent.at(-1).body.text,/at least one/);
+  await h.callback(`go:${s.id}`);assert.equal(h.queue.length,0);assert.match(h.sent.findLast(x=>x.body.text)?.body.text,/at least one/);
   await h.callback(`pick:${s.id}:marketapp`,50);await h.callback(`pick:${s.id}:marketapp`,50);assert.deepEqual(h.session().services,['marketapp']);
   await h.callback(`go:${s.id}`,51);await h.callback(`go:${s.id}`,51);assert.equal(h.queue.length,2);assert.equal(h.sqlite.prepare('SELECT COUNT(*) AS n FROM scan_jobs').get().n,1);
   while(h.queue.length)await h.deliver(h.queue.shift());
@@ -173,4 +173,36 @@ test('pending Webdom direct coverage is a limitation, never a failed source',asy
  assert.match(errorView.text,/Не удалось завершить проверку: webdom\.ton/);
  assert.match(errorView.text,/Ограниченный охват: webdom\.ton/);
  assert.equal(errorView.html.match(/<summary>/g).length,1);
+});
+
+test('navigation reuses one text screen and replaces widgets without removing completed reports',async()=>{
+ const h=harness();try{
+  await h.text('/start');const first=h.sent.find(x=>x.method==='sendMessage');
+  await h.callback('lang:en');await h.callback('language');await h.callback('lang:ru');await h.callback('wallets');
+  assert.equal(h.sent.filter(x=>x.method==='sendMessage').length,1);
+  assert.ok(h.sent.filter(x=>x.method==='editMessageText').every(x=>x.body.message_id===first.body.message_id||x.body.message_id===10));
+  await h.text(a);const widget=h.sent.find(x=>x.method==='sendWidget');assert.ok(widget);
+  assert.ok(h.sent.some(x=>x.method==='deleteMessage'&&x.body.message_id===10));
+  await h.callback(`plain:${h.session().id}`);
+  assert.equal(h.sent.filter(x=>x.method==='sendMessage').length,2);
+  assert.equal(h.sent.filter(x=>x.method==='deleteMessage').length,2);
+  const report={id:'r',wallet:a,positions:[{id:'n',platform:'Getgems',label:'NFT',contract:b}],coverage:[]};
+  h.sqlite.prepare('INSERT INTO reports(chat_id,report) VALUES (?,?)').run(1,JSON.stringify(report));
+  const before=h.sent.filter(x=>x.method==='sendMessage').length;
+  await h.callback('group:r:getgems:0');await h.callback('report:r');await h.callback('home');
+  assert.equal(h.sent.filter(x=>x.method==='sendMessage').length,before);
+  assert.equal(h.sent.filter(x=>x.method==='sendRichMessage').length,0);
+  assert.equal(h.sourceUrls.length,1);assert.equal(h.queue.length,0);
+ }finally{h.close();}
+});
+
+test('rejected text edits replace the screen, while transient errors do not duplicate messages',async()=>{
+ let status=400;const h=harness({telegramFailure:method=>method==='editMessageText'?status:null});try{
+  await h.text('/start');await h.callback('lang:en');
+  assert.equal(h.sent.filter(x=>x.method==='sendMessage').length,2);assert.equal(h.sent.filter(x=>x.method==='deleteMessage').length,1);
+  status=500;
+  const before=h.sent.filter(x=>x.method==='sendMessage').length;
+  await assert.rejects(h.callback('language'),/unexpected retry/);
+  assert.equal(h.sent.filter(x=>x.method==='sendMessage').length,before);
+ }finally{h.close();}
 });

@@ -75,3 +75,5 @@ Workers Free имеет ограничение CPU и внешних запро�
 - https://developers.cloudflare.com/d1/get-started/
 - https://core.telegram.org/bots/api#setwebhook
 
+
+Navigation uses one persisted screen per chat (`navigation`). Text screens are edited; widgets and unavailable messages are replaced, then the previous navigation screen is deleted where Telegram permits. Completed scan reports are independent new messages and are never deleted by navigation. Report details/history use the navigation screen. No wallet scans or index refreshes are required to deploy this change.

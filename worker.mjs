@@ -69,14 +69,21 @@ async function handle(update,env){
  if(q&&!q.fromWidget)try{await tg('answerCallbackQuery',{callback_query_id:q.id});}catch{};
  const pref=await db.prepare('SELECT language,session FROM chat_preferences WHERE chat_id=?').bind(chat).first();
  let lang=language(pref?.language),session=pref?.session?JSON.parse(pref.session):null;
- const send=(text,rows=[])=>sendText(tg,chat,text,rows);
+ // One persistent navigation screen per chat; completed reports remain independent.
+ let nav=await db.prepare('SELECT message_id,kind FROM navigation WHERE chat_id=?').bind(chat).first();
+ const remember=async(sent,kind)=>{if(!sent?.message_id)return sent;nav={message_id:sent.message_id,kind};await db.prepare('INSERT INTO navigation(chat_id,message_id,kind) VALUES (?,?,?) ON CONFLICT(chat_id) DO UPDATE SET message_id=excluded.message_id,kind=excluded.kind').bind(chat,nav.message_id,kind).run();return sent;};
+ const replace=async(create,kind)=>{const old=nav,sent=await create();await remember(sent,kind);if(old&&old.message_id!==sent?.message_id)try{await tg('deleteMessage',{chat_id:chat,message_id:old.message_id});}catch{}return sent;};
+ const send=async(text,rows=[])=>{
+  if(nav?.kind==='text')try{return await sendText(tg,chat,text,rows,nav.message_id);}catch(e){if(!unsupported(e))throw e;}
+  return replace(()=>sendText(tg,chat,text,rows),'text');
+ };
  const savePrefs=()=>db.prepare('INSERT INTO chat_preferences(chat_id,language,session) VALUES (?,?,?) ON CONFLICT(chat_id) DO UPDATE SET language=excluded.language,session=excluded.session').bind(chat,lang,session?JSON.stringify(session):null).run();
  const prompt=()=>send(tr(lang,'address'),promptMenu(lang));
  const chooseLanguage=()=>send('Выберите язык / Choose language',languageMenu);
  const readReport=async()=>{const row=await db.prepare('SELECT report FROM reports WHERE chat_id=?').bind(chat).first();if(!row)return null;const r=JSON.parse(row.report);r.id||='latest';return r;};
  const showSelection=async(edit=false,plain=false)=>{
-  if(!edit&&!plain)try{return await tg('sendWidget',{chat_id:chat,...selectorWidget(session,lang),reply_markup:{inline_keyboard:[[button(tr(lang,'plain'),`plain:${session.id}`),button(tr(lang,'other'),'scan')]]}});}catch(e){if(!unsupported(e)&&e.status!==403)throw e;}
-  const v=selectionView(session,lang);return sendText(tg,chat,v.text,v.rows,edit?m.message_id:undefined);
+  if(!edit&&!plain)try{return await replace(()=>tg('sendWidget',{chat_id:chat,...selectorWidget(session,lang),reply_markup:{inline_keyboard:[[button(tr(lang,'plain'),`plain:${session.id}`),button(tr(lang,'other'),'scan')]]}}),'widget');}catch(e){if(!unsupported(e)&&e.status!==403)throw e;}
+  const v=selectionView(session,lang);return send(v.text,v.rows);
  };
  const readJob=()=>db.prepare('SELECT job_id,state FROM scan_jobs WHERE chat_id=?').bind(chat).first();
  const resume=async row=>{if(!row)return false;const s=JSON.parse(row.state);if(s.phase==='done'&&s.delivered)return false;if(s.phase==='done'||Date.now()-s.startedAt>=MAX_SCAN_MS)await processStage({chat,jobId:row.job_id,seq:s.seq},env);else await send(progress(s));return true;};
@@ -106,7 +113,7 @@ async function handle(update,env){
    session={id:String(update.update_id),wallet:r.wallet,input:r.input||r.domain||r.wallet,...walletPresentation(r.displayWallet||r.input||r.wallet,r.wallet),domain:r.domain||null,services:[],page:0,validatedAt:Date.now(),lastUpdate:update.update_id};await savePrefs();return showSelection();
   }
   if(data==='save'){await db.prepare('INSERT OR IGNORE INTO wallets(chat_id,wallet) SELECT ?,? WHERE (SELECT COUNT(*) FROM wallets WHERE chat_id=?) < 10').bind(chat,r.wallet,chat).run();return send(tr(lang,'saved'));}
-  return sendReport(tg,chat,r,lang);
+  const v=reportView(r,lang);return send(v.text,v.fallbackRows);
  }
  if(/^(pick|all|none|page|go):/.test(data)){
   const [action,token,value]=data.split(':'),old=await readJob();
@@ -123,7 +130,7 @@ async function handle(update,env){
    return showSelection(true);
   }
   if(q.fromWidget)session.services=q.selectedServices;
-  if(!session.services.length)return send(tr(lang,'empty'));
+  if(!session.services.length){const v=selectionView(session,lang);return send(`${tr(lang,'empty')}\n\n${v.text}`,v.rows);}
   if(await resume(old))return;
   if(Date.now()-session.validatedAt>900000){try{await validateWallet(session.wallet,source(env));session.validatedAt=Date.now();}catch(e){return send(tr(lang,e.code||'network'));}}
   const now=Date.now(),gate=await db.prepare('INSERT INTO scan_gate(chat_id,ts) VALUES (?,?) ON CONFLICT(chat_id) DO UPDATE SET ts=excluded.ts WHERE scan_gate.ts < ?').bind(chat,now,now-60000).run();

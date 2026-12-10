@@ -10,3 +10,6 @@ CREATE TABLE IF NOT EXISTS market_index_meta (id INTEGER PRIMARY KEY, generation
 
 
 CREATE TABLE IF NOT EXISTS chat_preferences (chat_id INTEGER PRIMARY KEY, language TEXT NOT NULL DEFAULT 'ru', session TEXT);
+
+-- Only navigation screens are replaced; completed reports are retained.
+CREATE TABLE IF NOT EXISTS navigation (chat_id INTEGER PRIMARY KEY, message_id INTEGER NOT NULL, kind TEXT NOT NULL);
