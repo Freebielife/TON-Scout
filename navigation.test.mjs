@@ -156,3 +156,21 @@ test('widget Start commits the full selection once, without a prior toggle reque
   const before=h.queue.length;await handleWidget({...message,update_id:801,widget_query:{...message.widget_query,from:{id:2}}},h.env);assert.equal(h.queue.length,before);
  }finally{h.close();}
 });
+
+test('pending Webdom direct coverage is a limitation, never a failed source',async()=>{
+ const s={...newJob(a,'custom',['webdom']),wallet:a,phase:'nft'};
+ let reads=0;
+ const get=async u=>{reads++;assert.match(u,/\/nfts\?/);return {nft_items:[{address:b,owner:{address:b},sale:{address:b,owner:{address:a},market:{name:'webdom.ton'}}}]};};
+ for(let i=0;i<8&&s.phase!=='done';i++)await advance(s,{get});
+ assert.equal(s.phase,'done');assert.equal(reads,1);assert.equal(s.positions.length,1);
+ assert.ok(s.coverage.some(c=>c.name==='WebDOM direct'&&c.status==='pending'));
+ const r={id:'coverage',wallet:a,services:s.services,positions:s.positions,coverage:s.coverage};
+ for(const [lang,limited,error] of [['ru','Ограниченный охват: webdom.ton','Не удалось завершить проверку'],['en','Limited coverage: webdom.ton','Checks could not be completed']]){
+  const view=reportView(r,lang);
+  for(const text of [view.text,view.html]){assert.ok(text.includes(limited));assert.ok(!text.includes(error));assert.ok(!text.includes('WebDOM direct'));}
+ }
+ const errorView=reportView({...r,coverage:[...r.coverage,{name:'NFT',status:'error',note:'offline'}]});
+ assert.match(errorView.text,/Не удалось завершить проверку: webdom\.ton/);
+ assert.match(errorView.text,/Ограниченный охват: webdom\.ton/);
+ assert.equal(errorView.html.match(/<summary>/g).length,1);
+});

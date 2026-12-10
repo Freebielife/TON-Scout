@@ -78,10 +78,13 @@ function rowHTML(p,lang) {
  return `<tr><td>${esc(String(p.label||p.platform).slice(0,100))}${pool}${p.amount?' · '+esc(String(p.amount).slice(0,100)):''}${status?'<br>'+esc(status):''}</td><td>${link?`<a href="${esc(link.url)}">${tr(lang,link.label)}</a>`:'—'}</td></tr>`;
 }
 export function reportView(r,lang='ru',flags=projectFlags) {
- const groups=grouped(r),errors=(r.coverage||[]).filter(c=>c.status==='error'||c.status==='pending'||/Не завершено|Охват неполный|Достигнут предел|неполный список|не полностью/.test(c.note||''));
+ const groups=grouped(r),coverage=r.coverage||[];
+ const errors=coverage.filter(c=>c.status==='error'||(c.status!=='pending'&&/Не завершено|Охват неполный|Достигнут предел|неполный список|не полностью/.test(c.note||'')));
+ const limitations=coverage.filter(c=>c.status==='pending');
+ const names=items=>esc([...new Set(items.flatMap(c=>{const id=serviceId(c.name);return id?[serviceById(id).name]:(r.services||[]).map(id=>serviceById(id)?.name).filter(Boolean);}))].join(', '));
  const debt=(r.positions||[]).filter(p=>p.status==='debt').length;
- const heading=`<b>✓ ${tr(lang,r.stopReason||errors.length?'partial':'complete')}</b>\n${walletHTML(r)}\n${tr(lang,'positions')}: ${(r.positions||[]).filter(p=>!['debt','rental_access'].includes(p.status)).length}${debt?' · '+tr(lang,'debt')+': '+debt:''}`;
- const partial=errors.length?`\n⚠️ ${tr(lang,'issues')}: ${esc([...new Set(errors.flatMap(c=>{const id=serviceId(c.name);return id?[serviceById(id).name]:(r.services||[]).map(id=>serviceById(id)?.name).filter(Boolean);}))].join(', '))}`:'';
+ const heading=`<b>✓ ${tr(lang,r.stopReason||errors.length||limitations.length?'partial':'complete')}</b>\n${walletHTML(r)}\n${tr(lang,'positions')}: ${(r.positions||[]).filter(p=>!['debt','rental_access'].includes(p.status)).length}${debt?' · '+tr(lang,'debt')+': '+debt:''}`;
+ const partial=(errors.length?`\n⚠️ ${tr(lang,'issues')}: ${names(errors)}`:'')+(limitations.length?`\n${tr(lang,'source_partial')}: ${names(limitations)}`:'');
  const details=groups.map(g=>`<details><summary>${flag(g.id,flags)}${esc(g.name)} — ${g.positions.length}</summary><table compact><tr><th>${tr(lang,'asset')}</th><th></th></tr>${g.positions.slice(0,8).map(p=>rowHTML(p,lang)).join('')}</table>${g.positions.length>8?`<p><tg-button type="callback_data" data="group:${r.id}:${g.id}:0">${tr(lang,'more')} (${g.positions.length})</tg-button></p>`:''}</details>`).join('');
  const html=`<p>${heading.replaceAll('\n','<br>')}</p>${details||`<p>${tr(lang,'noResults')}</p>`}<footer>${esc(tr(lang,'limits'))}${partial.replaceAll('\n','<br>')}</footer>`;
  const text=heading+'\n\n'+groups.map(g=>`${esc(g.name)} — ${g.positions.length}`).join('\n')+(groups.length?'':'\n'+tr(lang,'noResults'))+partial+'\n\n'+tr(lang,'limits');

@@ -1,3 +1,7 @@
+## Webdom report status correction
+
+The WebDOM direct adapter remains pending. Existing indexed NFT listings can still produce webdom positions. A pending adapter now appears as a coverage limitation, not as a failed request. Actual source errors and interrupted checks retain the failure warning; a report with limited coverage remains partial. Both rich and plain report formats apply this distinction, including previously saved reports. Verification uses synthetic fixtures without live wallet scans.
+
 ## Beta 0.13 — compact reports and instant project selection
 
 - Display preserves a supplied mainnet friendly address (EQ/UQ). Domain input displays the domain and its resolved friendly wallet address. Canonical raw addresses remain internal.
